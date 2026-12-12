@@ -1,0 +1,11 @@
+name: smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/smoke.yml'
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "actions are alive"
