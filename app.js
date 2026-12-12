@@ -103,6 +103,7 @@ function switchView(view) {
   if (view === 'contacts') loadContacts()
   if (view === 'groups') loadGroupsView()
   if (view === 'templates') renderTemplates()
+  if (view === 'campaigns') loadCampaigns()
   if (view === 'account') loadProfile()
 }
 
@@ -1344,3 +1345,160 @@ async function openGroupMoveModal(group) {
   })
   void data
 }
+
+/* -------------------------------------------------------------- campaigns */
+
+const CAMPAIGN_STATUS = {
+  draft: ['مسودة', ''],
+  scheduled: ['مجدولة', 'pill-warn'],
+  running: ['شغالة', 'pill-ok'],
+  paused: ['متوقفة', 'pill-warn'],
+  completed: ['مكتملة', 'pill-ok'],
+  cancelled: ['ملغاة', 'pill-off'],
+}
+
+async function loadCampaigns() {
+  try {
+    const { campaigns } = await api('/api/campaigns')
+    state.campaigns = campaigns
+    renderCampaigns()
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderCampaigns() {
+  const el = $('#campaign-list')
+  if (!state.campaigns?.length) {
+    el.innerHTML = '<div class="empty">مفيش حملات بعد. اكتب رسالة من شاشة الإرسال واحفظها كحملة.</div>'
+    return
+  }
+  el.innerHTML = state.campaigns
+    .map((c) => {
+      const [label, cls] = CAMPAIGN_STATUS[c.status] || [c.status, '']
+      const pct = c.total ? Math.round((c.sent / c.total) * 100) : 0
+      return `<div class="group-item">
+        <div class="group-head">
+          <div>
+            <div class="group-name">${escapeHtml(c.name)} <span class="pill-tag ${cls}">${label}</span></div>
+            <div class="group-meta">${c.total} مستلم · ${c.sent} تم · ${c.failed} فشل${c.scheduled_at ? ` · مجدولة ${fmtTime(c.scheduled_at)}` : ''} · ${fmtDate(c.created_at)}</div>
+            <div class="progress" style="margin-top:8px;max-width:320px"><div class="progress-fill" style="width:${pct}%"></div></div>
+          </div>
+          <div class="group-actions">
+            ${['draft', 'scheduled', 'paused'].includes(c.status) ? `<button class="btn btn-quiet" data-cstart="${c.id}">تشغيل</button>` : ''}
+            ${c.status === 'running' ? `<button class="btn btn-quiet" data-cpause="${c.id}">إيقاف مؤقت</button>` : ''}
+            ${['running', 'paused', 'scheduled'].includes(c.status) ? `<button class="btn btn-quiet" data-cstop="${c.id}">إيقاف نهائي</button>` : ''}
+            ${c.failed ? `<button class="btn btn-quiet" data-cretry="${c.id}">إعادة الفاشل</button>` : ''}
+            <button class="btn btn-quiet" data-copen="${c.id}">التفاصيل</button>
+            <button class="btn btn-quiet" data-cdel="${c.id}">حذف</button>
+          </div>
+        </div>
+      </div>`
+    })
+    .join('')
+}
+
+$('#campaign-list').addEventListener('click', async (event) => {
+  const start = event.target.closest('[data-cstart]')
+  const pause = event.target.closest('[data-cpause]')
+  const stop = event.target.closest('[data-cstop]')
+  const retry = event.target.closest('[data-cretry]')
+  const open = event.target.closest('[data-copen]')
+  const del = event.target.closest('[data-cdel]')
+  try {
+    if (start) {
+      toast('بتبدأ…')
+      await api(`/api/campaigns/${start.dataset.cstart}/start`, { method: 'POST', body: {} }).catch((err) => toast(err.message, 'err'))
+      await loadCampaigns()
+    }
+    if (pause) {
+      await api(`/api/campaigns/${pause.dataset.cpause}/pause`, { method: 'POST' })
+      await loadCampaigns()
+    }
+    if (stop) {
+      await api(`/api/campaigns/${stop.dataset.cstop}/stop`, { method: 'POST' })
+      await loadCampaigns()
+    }
+    if (retry) {
+      const r = await api(`/api/campaigns/${retry.dataset.cretry}/retry`, { method: 'POST' })
+      toast(`اتجدول ${r.requeued} للمحاولة تاني.`, 'ok')
+      await loadCampaigns()
+    }
+    if (open) await openCampaign(Number(open.dataset.copen))
+    if (del) {
+      if (!confirm('حذف الحملة وسجلها؟')) return
+      await api(`/api/campaigns/${del.dataset.cdel}`, { method: 'DELETE' })
+      await loadCampaigns()
+    }
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+})
+
+async function openCampaign(id) {
+  const { campaign, recipients } = await api(`/api/campaigns/${id}`)
+  const [label] = CAMPAIGN_STATUS[campaign.status] || [campaign.status]
+  openModal(
+    `
+    <div class="modal-head"><h2>${escapeHtml(campaign.name)} · ${label}</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body">
+      <p class="summary">${campaign.counts.total} مستلم · ${campaign.counts.sent || 0} تم · ${campaign.counts.failed || 0} فشل · ${campaign.counts.pending || 0} متبقي</p>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>الاسم</th><th>الرقم</th><th>الحالة</th><th>المحاولات</th><th>السبب</th><th>الوقت</th></tr></thead>
+        <tbody>${recipients
+          .map(
+            (r) => `<tr><td>${escapeHtml(r.name || '—')}</td><td class="num">+${escapeHtml(r.phone)}</td>
+            <td><span class="pill-tag ${r.status === 'sent' ? 'pill-ok' : r.status === 'failed' ? 'pill-off' : ''}">${escapeHtml(r.status)}</span></td>
+            <td class="muted-cell">${r.attempts}</td><td class="muted-cell">${escapeHtml(r.error || '—')}</td>
+            <td class="muted-cell">${r.sent_at ? fmtTime(r.sent_at) : '—'}</td></tr>`,
+          )
+          .join('')}</tbody>
+      </table></div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-close>إغلاق</button></div>
+  `,
+    { wide: true },
+  )
+}
+
+$('#btn-save-campaign').addEventListener('click', () => {
+  const message = $('#message').value
+  if (!message.trim()) return toast('اكتب رسالة الأول.', 'err')
+  const total = state.preview?.total || 0
+  openModal(`
+    <div class="modal-head"><h2>حفظ كحملة</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="form-grid">
+        <label>اسم الحملة<input id="cmp-name" class="field" placeholder="مثال: عرض ديسمبر" /></label>
+        <label>جدولة (اختياري)<input id="cmp-when" class="field" type="datetime-local" /></label>
+      </div>
+      <p class="summary">${total} مستلم · ${Math.ceil(total / (Number($('#batch-size').value) || 5))} دفعة</p>
+      <p class="hint">لو سبت التاريخ فاضي بتتحفظ كمسودة وتشغلها بنفسك من شاشة الحملات.</p>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="cmp-save">حفظ</button></div>
+  `)
+  $('#cmp-save').addEventListener('click', async () => {
+    const when = $('#cmp-when').value
+    try {
+      const { campaign } = await api('/api/campaigns', {
+        method: 'POST',
+        body: {
+          name: $('#cmp-name').value,
+          message,
+          target: targetBody(),
+          ...sendOptions(),
+          scheduledAt: when ? new Date(when).toISOString() : null,
+          saveDraft: true,
+        },
+      })
+      closeModal()
+      toast(when ? 'اتجدولت الحملة.' : 'اتحفظت كمسودة.', 'ok')
+      state.campaigns = null
+      switchView('campaigns')
+      await loadCampaigns()
+      void campaign
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+  })
+})
