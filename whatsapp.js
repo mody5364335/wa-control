@@ -3,14 +3,12 @@ import pino from 'pino'
 import QRCode from 'qrcode'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DATA_DIR, readJson, writeJson, ensureDataDir } from './store.js'
+import { DATA_DIR, ensureDataDir, upsertWhatsAppContacts, allContacts, jidNumber } from './store.js'
 
-// Works across baileys majors: v6 exports a default, v7 exports a named function.
 const makeWASocket = baileys.makeWASocket || baileys.default
 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys
 
 const AUTH_DIR = path.join(DATA_DIR, 'auth')
-const CONTACTS_FILE = 'contacts.json'
 const logger = pino({ level: process.env.WA_LOG_LEVEL || 'silent' })
 
 export const state = {
@@ -26,9 +24,6 @@ let sock = null
 let starting = false
 let reconnecting = false
 const listeners = new Set()
-
-/** jid -> { jid, number, name, notify, isGroup } */
-const contacts = new Map()
 
 export function subscribe(fn) {
   listeners.add(fn)
@@ -54,7 +49,7 @@ export function snapshot() {
     me: state.me,
     error: state.error,
     connectedAt: state.connectedAt,
-    contactCount: contacts.size,
+    contactCount: allContacts({ includeGroups: true }).length,
   }
 }
 
@@ -63,83 +58,9 @@ function setState(patch) {
   emit('status', snapshot())
 }
 
-export function numberFromJid(jid) {
-  return String(jid || '').split('@')[0].split(':')[0]
-}
-
-/* ---------------------------------------------------------------- contacts */
-
-function loadContacts() {
-  const saved = readJson(CONTACTS_FILE, [])
-  for (const c of saved) {
-    if (!c?.jid) continue
-    contacts.set(c.jid, {
-      jid: c.jid,
-      number: c.number || numberFromJid(c.jid),
-      name: c.name || '',
-      notify: c.notify || '',
-      isGroup: !!c.isGroup || c.jid.endsWith('@g.us'),
-    })
-  }
-}
-
-function persistContacts() {
-  writeJson(CONTACTS_FILE, [...contacts.values()].sort((a, b) => displayName(a).localeCompare(displayName(b), 'ar')))
-}
-
-export function displayName(c) {
-  return c.name || c.notify || `+${c.number}`
-}
-
-function upsertContacts(incoming) {
-  let changed = false
-  for (const c of incoming || []) {
-    if (!c) continue
-    const rawId = c.id || c.jid
-    if (!rawId) continue
-    // Newer WhatsApp gives a @lid id plus the phone-number jid; always keep the phone jid for sending.
-    const jid = c.jid || (rawId.endsWith('@s.whatsapp.net') || rawId.endsWith('@g.us') ? rawId : null)
-    if (!jid) continue
-    const prev = contacts.get(jid) || { jid, number: numberFromJid(jid), name: '', notify: '', isGroup: jid.endsWith('@g.us') }
-    const name = c.name ?? prev.name ?? ''
-    const notify = c.notify ?? prev.notify ?? ''
-    const isGroup = jid.endsWith('@g.us')
-    if (prev.name !== name || prev.notify !== notify || prev.isGroup !== isGroup) changed = true
-    contacts.set(jid, { jid, number: numberFromJid(jid), name, notify, isGroup })
-  }
-  if (changed) {
-    persistContacts()
-    emit('contacts', { count: contacts.size })
-  }
-}
-
-export function listContacts({ q = '', includeGroups = false } = {}) {
-  const needle = String(q).trim().toLowerCase()
-  return [...contacts.values()]
-    .filter((c) => (includeGroups ? true : !c.isGroup))
-    .filter((c) => {
-      if (!needle) return true
-      return displayName(c).toLowerCase().includes(needle) || String(c.number).includes(needle)
-    })
-    .map((c) => ({ jid: c.jid, number: c.number, name: displayName(c), isGroup: c.isGroup }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
-}
-
-export function contactsByJids(jids = []) {
-  return jids
-    .map((jid) => contacts.get(jid))
-    .filter(Boolean)
-    .map((c) => ({ jid: c.jid, name: displayName(c) }))
-}
-
-/* ------------------------------------------------------------- connection */
-
-function clearAuth() {
-  try {
-    fs.rmSync(AUTH_DIR, { recursive: true, force: true })
-  } catch {
-    /* ignore */
-  }
+function onContacts(list) {
+  const changed = upsertWhatsAppContacts(list)
+  if (changed) emit('contacts', { count: allContacts({ includeGroups: true }).length })
 }
 
 export function hasSession() {
@@ -147,6 +68,14 @@ export function hasSession() {
     return fs.existsSync(path.join(AUTH_DIR, 'creds.json'))
   } catch {
     return false
+  }
+}
+
+function clearAuth() {
+  try {
+    fs.rmSync(AUTH_DIR, { recursive: true, force: true })
+  } catch {
+    /* ignore */
   }
 }
 
@@ -178,7 +107,7 @@ export async function connect() {
 
       if (qr) {
         try {
-          const dataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 340 })
+          const dataUrl = await QRCode.toDataURL(qr, { margin: 1, width: 320 })
           setState({ status: 'qr', qr: dataUrl, pairingCode: null, error: null })
         } catch (err) {
           setState({ status: 'qr', error: String(err?.message || err) })
@@ -193,11 +122,11 @@ export async function connect() {
           pairingCode: null,
           error: null,
           connectedAt: new Date().toISOString(),
-          me: { id: user.id, number: numberFromJid(user.id), name: user.name || user.verifiedName || '' },
+          me: { id: user.id, number: jidNumber(user.id), name: user.name || user.verifiedName || '' },
         })
         sock
           .groupFetchAllParticipating()
-          .then((groups) => upsertContacts(Object.values(groups || {}).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
+          .then((groups) => onContacts(Object.values(groups || {}).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
           .catch(() => {})
       }
 
@@ -210,7 +139,7 @@ export async function connect() {
           me: null,
           pairingCode: null,
           connectedAt: null,
-          error: loggedOut ? 'This session was logged out from the phone.' : lastDisconnect?.error?.message || null,
+          error: loggedOut ? 'الجلسة اتقفلت من الموبايل.' : lastDisconnect?.error?.message || null,
         })
         sock = null
         if (loggedOut) {
@@ -225,12 +154,12 @@ export async function connect() {
       }
     })
 
-    sock.ev.on('contacts.upsert', upsertContacts)
-    sock.ev.on('contacts.update', upsertContacts)
-    sock.ev.on('groups.upsert', (groups) => upsertContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
-    sock.ev.on('groups.update', (groups) => upsertContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
-    sock.ev.on('messaging-history.set', ({ contacts: historyContacts }) => {
-      if (historyContacts?.length) upsertContacts(historyContacts)
+    sock.ev.on('contacts.upsert', onContacts)
+    sock.ev.on('contacts.update', onContacts)
+    sock.ev.on('groups.upsert', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
+    sock.ev.on('groups.update', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
+    sock.ev.on('messaging-history.set', ({ contacts }) => {
+      if (contacts?.length) onContacts(contacts)
     })
 
     setState({ status: 'connecting', error: null })
@@ -242,9 +171,8 @@ export async function connect() {
 
 export async function requestPairingCode(phone) {
   const digits = String(phone || '').replace(/\D/g, '')
-  if (digits.length < 8) throw new Error('Enter the phone number with country code, digits only.')
+  if (digits.length < 8) throw new Error('اكتب الرقم بكود الدولة، أرقام بس.')
   if (!sock) await connect()
-  // Give the socket a moment to open its websocket before asking for a code.
   await new Promise((r) => setTimeout(r, 1500))
   const code = await sock.requestPairingCode(digits)
   setState({ pairingCode: code })
@@ -264,11 +192,15 @@ export async function logout() {
 
 function requireOpen() {
   if (state.status !== 'open' || !sock) {
-    const err = new Error('WhatsApp is not connected yet. Scan the QR code first.')
+    const err = new Error('واتساب مش متصل. امسح كود الـ QR الأول.')
     err.statusCode = 409
     throw err
   }
   return sock
+}
+
+export function isOpen() {
+  return state.status === 'open' && !!sock
 }
 
 /* ---------------------------------------------------------------- profile */
@@ -296,7 +228,7 @@ export async function getProfile() {
 export async function setProfileName(name) {
   const s = requireOpen()
   const clean = String(name || '').trim()
-  if (!clean) throw new Error('Name cannot be empty.')
+  if (!clean) throw new Error('الاسم ما ينفعش يكون فاضي.')
   await s.updateProfileName(clean)
   if (state.me) state.me.name = clean
   emit('status', snapshot())
@@ -306,14 +238,14 @@ export async function setProfileName(name) {
 export async function setProfileAbout(about) {
   const s = requireOpen()
   const clean = String(about ?? '').trim()
-  if (clean.length > 139) throw new Error('About text is limited to 139 characters.')
+  if (clean.length > 139) throw new Error('النبذة أقصى حاجة 139 حرف.')
   await s.updateProfileStatus(clean)
   return { about: clean }
 }
 
 export async function setProfilePhoto(buffer) {
   const s = requireOpen()
-  if (!buffer?.length) throw new Error('No image received.')
+  if (!buffer?.length) throw new Error('مفيش صورة وصلت.')
   await s.updateProfilePicture(state.me.id, buffer)
   return getProfile()
 }
@@ -328,7 +260,7 @@ export async function removeProfilePhoto() {
 
 export async function postStatus({ text = '', image = null, audienceJids = null }) {
   const s = requireOpen()
-  if (!text.trim() && !image) throw new Error('Add text or an image to post a status.')
+  if (!text.trim() && !image) throw new Error('اكتب نص أو اختار صورة للستوري.')
   const content = image ? { image, caption: text } : { text }
   const options = audienceJids?.length ? { statusJidList: audienceJids } : {}
   const result = await s.sendMessage('status@broadcast', content, options)
@@ -347,4 +279,12 @@ export async function sendImage(jid, buffer, caption = '', options = {}) {
   return s.sendMessage(jid, { image: buffer, caption }, options)
 }
 
-loadContacts()
+/** Asks WhatsApp which of these numbers actually have an account. */
+export async function verifyNumbers(jids = []) {
+  const s = requireOpen()
+  const numbers = [...new Set(jids)].map((jid) => jidNumber(jid)).filter(Boolean)
+  if (!numbers.length) return { checked: 0, onWhatsApp: [] }
+  const result = await s.onWhatsApp(...numbers)
+  const found = (result || []).filter((r) => r?.exists).map((r) => jidNumber(r.jid))
+  return { checked: numbers.length, onWhatsApp: found }
+}
