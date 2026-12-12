@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Local WhatsApp Web control panel: templates, Excel import with per-contact names, groups, VIP tiers and batched sending",
   "type": "module",
-  "main": "src/server.js",
+  "main": "server.js",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js"
@@ -16,6 +16,8 @@
     "whatsapp-web",
     "baileys",
     "broadcast",
+    "templates",
+    "excel",
     "status"
   ],
   "license": "MIT",
