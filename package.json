@@ -5,11 +5,11 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5.0"
   },
   "keywords": [
     "whatsapp",
@@ -28,5 +28,8 @@
     "express": "^4.21.2",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "puppeteer": "^26.1.0"
   }
 }
