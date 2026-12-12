@@ -2,6 +2,7 @@ import 'dotenv/config'
 import express from 'express'
 import path from 'node:path'
 import fs from 'node:fs'
+import { isSea, getAsset } from 'node:sea'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import * as wa from './whatsapp.js'
@@ -45,7 +46,25 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+// Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
+const APP_DIR = (() => {
+  try {
+    return path.dirname(fileURLToPath(import.meta.url))
+  } catch {
+    return typeof __dirname === 'string' ? __dirname : process.cwd()
+  }
+})()
+
+// UI files are read from disk when running from source, or from the executable's embedded
+// assets when it was built with `npm run build:exe`.
+function readUiFile(file) {
+  try {
+    return fs.readFileSync(path.join(APP_DIR, file))
+  } catch (err) {
+    if (isSea()) return Buffer.from(getAsset(file))
+    throw err
+  }
+}
 const PORT = Number(process.env.PORT || 3000)
 const PASSWORD = String(process.env.APP_PASSWORD || '')
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -142,8 +161,12 @@ const UI_FILES = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 }
-for (const [route, [file, type]] of Object.entries(UI_FILES)) {
-  app.get(route, (req, res) => res.set('Content-Type', type).sendFile(path.join(__dirname, file)))
+// Read once at boot and serve from memory: works the same from disk and from a packaged executable.
+const UI_BODY = Object.fromEntries(
+  Object.entries(UI_FILES).map(([route, [file, type]]) => [route, [readUiFile(file), type]]),
+)
+for (const [route, [body, type]] of Object.entries(UI_BODY)) {
+  app.get(route, (req, res) => res.set('Content-Type', type).send(body))
 }
 
 /* ------------------------------------------------------------------ utils */
@@ -615,8 +638,12 @@ const recovered = camp.recoverInterrupted()
 if (recovered.interrupted) console.log(`  ${recovered.interrupted} interrupted sends marked failed (never re-sent automatically).`)
 camp.startScheduler()
 
-app.listen(PORT, () => {
-  console.log(`\n  WA Control:  http://localhost:${PORT}`)
+// Local-first: the panel answers on this machine only. Set HOST=0.0.0.0 to expose it on a
+// server (behind HTTPS and APP_PASSWORD).
+const HOST = process.env.HOST || '127.0.0.1'
+
+app.listen(PORT, HOST, () => {
+  console.log(`\n  WA Control:  http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`)
   console.log(PASSWORD ? '  Password protection is ON.' : '  No password set (local use).')
   console.log(`  Database: ${path.join(DATA_DIR, 'wa-control.db')}\n`)
   wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
