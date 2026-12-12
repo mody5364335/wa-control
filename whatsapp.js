@@ -3,12 +3,16 @@ import pino from 'pino'
 import QRCode from 'qrcode'
 import fs from 'node:fs'
 import path from 'node:path'
-import { DATA_DIR, ensureDataDir, upsertWhatsAppContacts, allContacts, jidNumber } from './store.js'
+import fs2 from 'node:fs'
+import { DATA_DIR, upsertWhatsAppContacts, db } from './db.js'
 
 const makeWASocket = baileys.makeWASocket || baileys.default
 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys
 
 const AUTH_DIR = path.join(DATA_DIR, 'auth')
+const ensureDataDir = () => fs2.mkdirSync(DATA_DIR, { recursive: true })
+const jidNumber = (jid) => String(jid || '').split('@')[0].split(':')[0]
+const contactCount = () => db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
 const logger = pino({ level: process.env.WA_LOG_LEVEL || 'silent' })
 
 export const state = {
@@ -49,7 +53,7 @@ export function snapshot() {
     me: state.me,
     error: state.error,
     connectedAt: state.connectedAt,
-    contactCount: allContacts({ includeGroups: true }).length,
+    contactCount: contactCount(),
   }
 }
 
@@ -60,7 +64,7 @@ function setState(patch) {
 
 function onContacts(list) {
   const changed = upsertWhatsAppContacts(list)
-  if (changed) emit('contacts', { count: allContacts({ includeGroups: true }).length })
+  if (changed) emit('contacts', { count: contactCount() })
 }
 
 export function hasSession() {
