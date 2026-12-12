@@ -55,6 +55,9 @@ const APP_DIR = (() => {
   }
 })()
 
+// Single-file executables (built with `npm run build:exe`) embed the UI; everywhere else it is
+// read from disk. node:sea only exists in Node 20.12+, so it is loaded defensively: the iOS
+// build runs on Node 18 where the module is absent.
 // UI files are read from disk when running from source, or from the executable's embedded
 // assets when it was built with `npm run build:exe`.
 function readUiFile(file) {
