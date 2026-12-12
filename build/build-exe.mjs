@@ -55,6 +55,8 @@ run('npx', [
   '--external:sharp',
   '--external:bufferutil',
   '--external:utf-8-validate',
+  // Marks the bundle as a single-file executable so db.js keeps its data folder next to the program.
+  '--banner:js=globalThis.__waIsSea = true;',
   '--log-level=warning',
 ])
 
