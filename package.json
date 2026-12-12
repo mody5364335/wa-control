@@ -1,7 +1,7 @@
 {
   "name": "wa-control",
   "version": "1.0.0",
-  "description": "Local WhatsApp Web control panel: profile photo, name, about, status and broadcast messages to chosen contacts",
+  "description": "Local WhatsApp Web control panel: templates, Excel import with per-contact names, groups, VIP tiers and batched sending",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
@@ -22,8 +22,12 @@
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.18",
     "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "puppeteer": "^26.1.0"
   }
 }
