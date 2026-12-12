@@ -289,7 +289,7 @@ label > .field { margin-top: 5px; }
 .grid-2col { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; }
 
 .chart { display: flex; align-items: flex-end; gap: 6px; height: 120px; padding-top: 8px; }
-.chart-bar { flex: 1; background: var(--accent-soft); border-radius: 4px 4px 0 0; position: relative; min-height: 3px; }
+.chart-bar { flex: 1 1 0; max-width: 34px; background: var(--accent-soft); border-radius: 4px 4px 0 0; position: relative; min-height: 3px; }
 .chart-bar > span { position: absolute; inset-inline: 0; bottom: -18px; text-align: center; font-size: 10px; color: var(--faint); }
 .chart-bar.is-high { background: var(--accent); }
 
