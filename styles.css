@@ -335,3 +335,8 @@ label > .field { margin-top: 5px; }
   .stats { grid-template-columns: 1fr 1fr; }
   .grid-2col { grid-template-columns: 1fr; }
 }
+
+/* ------------------------------------------------------------- send log */
+#log-table th, #log-table td { padding: 6px 8px; font-size: 12.5px; }
+#log-table th:nth-child(6), #log-table td:nth-child(6) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+#log-table th:nth-child(8), #log-table td:nth-child(8) { max-width: 74px; overflow: hidden; }
