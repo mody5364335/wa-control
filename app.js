@@ -104,6 +104,7 @@ function switchView(view) {
   if (view === 'groups') loadGroupsView()
   if (view === 'templates') renderTemplates()
   if (view === 'campaigns') loadCampaigns()
+  if (view === 'log') loadLog()
   if (view === 'account') loadProfile()
 }
 
@@ -173,11 +174,15 @@ function applySettings() {
 async function loadDashboard() {
   try {
     const data = await api('/api/dashboard')
+    const c = data.campaigns || {}
     const cards = [
       ['جهات الاتصال', data.totalContacts, `${data.last7} في آخر 7 أيام`],
       ['المجموعات', data.groups, `${data.tags} وسم`],
       ['VIP', data.vipContacts, 'داخل مجموعات VIP'],
       ['موافقون', data.withConsent, `${data.dncCount} في Do Not Contact`],
+      ['الحملات', c.campaigns ?? 0, `${c.completedCampaigns ?? 0} مكتملة · ${c.runningCampaigns ?? 0} شغالة`],
+      ['رسائل تمت', c.messagesSent ?? 0, `${c.messagesFailed ?? 0} فشلت`],
+      ['نسبة النجاح', c.successRate == null ? '—' : `${c.successRate}%`, `${c.messagesPending ?? 0} في الانتظار`],
     ]
     $('#stats').innerHTML = cards
       .map(
@@ -201,6 +206,15 @@ async function loadDashboard() {
           .map((a) => `<li><span>${escapeHtml(a.detail || a.kind)}</span><span class="when">${fmtTime(a.at)}</span></li>`)
           .join('')
       : '<li class="hint">مفيش نشاط بعد.</li>'
+
+    const ops = c.recentOperations || []
+    if (ops.length) {
+      $('#activity').innerHTML = ops
+        .map(
+          (o) => `<li><span>${escapeHtml(o.name || o.phone)} · ${escapeHtml(o.campaign_name || '')} · ${escapeHtml(o.status)}</span><span class="when">${fmtTime(o.updated_at)}</span></li>`,
+        )
+        .join('')
+    }
 
     $('#recent-contacts').innerHTML = data.recentContacts.length
       ? `<thead><tr><th>الاسم</th><th>الرقم</th><th>المصدر</th><th>أضيف في</th></tr></thead><tbody>${data.recentContacts
@@ -1362,6 +1376,14 @@ async function loadCampaigns() {
     const { campaigns } = await api('/api/campaigns')
     state.campaigns = campaigns
     renderCampaigns()
+    const select = $('#log-campaign')
+    if (select) {
+      const current = select.value
+      select.innerHTML = `<option value="">كل الحملات</option>${campaigns
+        .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
+        .join('')}`
+      if (current) select.value = current
+    }
   } catch (err) {
     toast(err.message, 'err')
   }
@@ -1501,4 +1523,130 @@ $('#btn-save-campaign').addEventListener('click', () => {
       toast(err.message, 'err')
     }
   })
+})
+
+/* --------------------------------------------------------------- send log */
+
+const LOG_STATUS = {
+  pending: ['Pending', ''],
+  processing: ['Processing', 'pill-warn'],
+  sent: ['Sent', 'pill-ok'],
+  delivered: ['Delivered', 'pill-ok'],
+  failed: ['Failed', 'pill-off'],
+  skipped: ['Skipped', ''],
+  cancelled: ['Cancelled', 'pill-off'],
+}
+
+async function loadLog() {
+  const params = new URLSearchParams({
+    q: $('#log-search').value.trim(),
+    status: $('#log-status').value,
+    page: state.logPage || 1,
+    limit: 50,
+  })
+  if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
+  if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
+  if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+
+  try {
+    const data = await api(`/api/log?${params}`)
+    state.log = data
+    renderLog()
+    const from = data.total ? (data.page - 1) * data.limit + 1 : 0
+    const to = Math.min(data.page * data.limit, data.total)
+    $('#log-info').textContent = `${from}–${to} من ${data.total}`
+    $('#log-prev').disabled = data.page <= 1
+    $('#log-next').disabled = to >= data.total
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderLog() {
+  const rows = state.log?.rows || []
+  const table = $('#log-table')
+  if (!rows.length) {
+    table.innerHTML = '<tbody><tr><td class="empty">مفيش عمليات مطابقة.</td></tr></tbody>'
+    return
+  }
+  table.innerHTML = `
+    <thead><tr><th>المستلم</th><th>الرقم</th><th>الحملة</th><th>الحالة</th><th>المحاولات</th><th>السبب</th><th>آخر تحديث</th><th>معرف العملية</th></tr></thead>
+    <tbody>${rows
+      .map((r) => {
+        const [label, cls] = LOG_STATUS[r.status] || [r.status, '']
+        return `<tr>
+          <td>${escapeHtml(r.name || '—')}</td>
+          <td class="num">+${escapeHtml(r.phone)}</td>
+          <td class="muted-cell">${escapeHtml(r.campaign_name || '—')}</td>
+          <td><span class="pill-tag ${cls}">${label}</span></td>
+          <td class="muted-cell">${r.attempts}</td>
+          <td class="muted-cell">${escapeHtml(r.error || '—')}</td>
+          <td class="muted-cell">${fmtTime(r.updated_at)}</td>
+          <td class="muted-cell" style="direction:ltr;font-size:11px">${escapeHtml(r.op_id)}</td>
+        </tr>`
+      })
+      .join('')}</tbody>`
+}
+
+$('#log-search').addEventListener('input', () => {
+  state.logPage = 1
+  clearTimeout(window.__logTimer)
+  window.__logTimer = setTimeout(loadLog, 250)
+})
+;['#log-status', '#log-campaign', '#log-from', '#log-to'].forEach((sel) => {
+  $(sel).addEventListener('change', () => {
+    state.logPage = 1
+    loadLog()
+  })
+})
+$('#log-prev').addEventListener('click', () => {
+  if ((state.logPage || 1) > 1) {
+    state.logPage = (state.logPage || 1) - 1
+    loadLog()
+  }
+})
+$('#log-next').addEventListener('click', () => {
+  state.logPage = (state.logPage || 1) + 1
+  loadLog()
+})
+
+function logExportUrl(format) {
+  const params = new URLSearchParams({ format, q: $('#log-search').value.trim(), status: $('#log-status').value })
+  if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
+  if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
+  if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+  return `/api/log/export?${params}`
+}
+
+$('#btn-export-csv').addEventListener('click', () => {
+  window.location.href = logExportUrl('csv')
+})
+$('#btn-export-xlsx').addEventListener('click', () => {
+  window.location.href = logExportUrl('xlsx')
+})
+
+/* ---------------------------------------------------------------- backup */
+
+$('#btn-backup').addEventListener('click', () => {
+  $('#backup-status').textContent = 'بيتنزل…'
+  window.location.href = '/api/backup'
+  setTimeout(() => {
+    $('#backup-status').textContent = 'اتنزلت.'
+  }, 1500)
+})
+
+$('#restore-file').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) return
+  if (!confirm('الاستعادة هتستبدل قاعدة البيانات الحالية بعد إعادة التشغيل. متأكد؟')) {
+    event.target.value = ''
+    return
+  }
+  try {
+    const dataUrl = await readFile(file)
+    const result = await api('/api/restore', { method: 'POST', body: { file: dataUrl } })
+    $('#backup-status').textContent = result.message
+  } catch (err) {
+    $('#backup-status').textContent = `فشل: ${err.message}`
+  }
 })
