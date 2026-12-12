@@ -1,0 +1,34 @@
+# XcodeGen spec — `xcodegen generate` (run by .github/workflows/ios.yml) turns this into the
+# Xcode project. Keeping the project generated means no .pbxproj churn in the repo.
+name: wa-control
+options:
+  bundleIdPrefix: com.mody
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  wa-control:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: nodejs-project
+        type: folder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mody.wa-control
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_LDFLAGS: "-ObjC -lc++"
+        FRAMEWORK_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/vendor
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/vendor/NodeMobile.framework/Headers
+    dependencies:
+      - framework: vendor/NodeMobile.framework
+        embed: true
