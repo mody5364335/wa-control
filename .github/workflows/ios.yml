@@ -77,3 +77,5 @@ jobs:
           name: wa-control-unsigned-ipa
           path: out/wa-control-unsigned.ipa
           if-no-files-found: error
+
+# re-run: 2026-12-12
