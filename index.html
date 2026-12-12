@@ -10,34 +10,33 @@
 <body>
 <div class="shell">
   <aside class="sidebar">
-    <div class="brand">
-      <span class="mark">WA</span>
-      <span class="brand-name">Control</span>
-    </div>
-
+    <div class="brand"><span class="mark">WA</span><span class="brand-name">Control</span></div>
     <nav class="nav" id="nav">
-      <button class="nav-item is-active" data-view="send">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
-        الإرسال
+      <button class="nav-item is-active" data-view="dashboard">
+        <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-4H4zM14 8h6V4h-6z"/></svg>
+        لوحة التحكم
       </button>
       <button class="nav-item" data-view="contacts">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M17 8h4M19 6v4"/></svg>
+        <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M17 8h4M19 6v4"/></svg>
         جهات الاتصال
       </button>
       <button class="nav-item" data-view="groups">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
         المجموعات
       </button>
       <button class="nav-item" data-view="templates">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H9l-4 4V5z"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M5 5h14v10H9l-4 4V5z"/></svg>
         القوالب
       </button>
+      <button class="nav-item" data-view="send">
+        <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
+        الإرسال
+      </button>
       <button class="nav-item" data-view="account">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="10" r="2.5"/><path d="M7.5 18c1-2.2 2.6-3.3 4.5-3.3s3.5 1.1 4.5 3.3"/></svg>
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="10" r="2.5"/><path d="M7.5 18c1-2.2 2.6-3.3 4.5-3.3s3.5 1.1 4.5 3.3"/></svg>
         الحساب
       </button>
     </nav>
-
     <div class="side-foot">
       <div class="status-chip" id="status-chip"><span class="dot"></span><span id="status-text">جارٍ الاتصال</span></div>
       <div class="side-number" id="side-number"></div>
@@ -45,13 +44,109 @@
   </aside>
 
   <main class="main">
-    <!-- ---------------------------------------------------------- send -->
-    <section class="view is-active" id="view-send">
+    <!-- ----------------------------------------------------- dashboard -->
+    <section class="view is-active" id="view-dashboard">
       <header class="view-head">
-        <div>
-          <h1>الإرسال</h1>
-          <p>رسالة واحدة، لناس تختارهم، على دفعات.</p>
+        <div><h1>لوحة التحكم</h1><p>أرقام حقيقية من قاعدة البيانات.</p></div>
+        <div class="head-actions">
+          <button class="btn btn-ghost" data-goto="contacts">جهات الاتصال</button>
+          <button class="btn btn-primary" data-goto="send">إرسال جديد</button>
         </div>
+      </header>
+
+      <div class="stats" id="stats"></div>
+
+      <div class="grid-2col">
+        <div class="card">
+          <div class="card-head"><h2>جهات اتصال جديدة</h2><span class="hint">آخر 14 يوم</span></div>
+          <div class="chart" id="chart"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>آخر النشاطات</h2></div>
+          <ul class="feed" id="activity"></ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>آخر جهات الاتصال</h2></div>
+        <div class="table-wrap"><table class="table" id="recent-contacts"></table></div>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------ contacts -->
+    <section class="view" id="view-contacts">
+      <header class="view-head">
+        <div><h1>جهات الاتصال</h1><p>إضافة، تعديل، تصنيف، وموافقة.</p></div>
+        <div class="head-actions">
+          <button class="btn btn-ghost" id="btn-duplicates">المكرر</button>
+          <button class="btn btn-primary" id="btn-new-contact">إضافة جهة اتصال</button>
+        </div>
+      </header>
+
+      <div class="card">
+        <div class="filters">
+          <input id="c-search" class="field" placeholder="ابحث بالاسم أو الرقم" />
+          <select id="c-sort" class="field slim">
+            <option value="newest">الأحدث إضافة</option>
+            <option value="oldest">الأقدم إضافة</option>
+            <option value="name">الاسم (أ - ي)</option>
+            <option value="name_desc">الاسم (ي - أ)</option>
+            <option value="updated">آخر تعديل</option>
+          </select>
+          <select id="c-group" class="field slim"></select>
+          <select id="c-tag" class="field slim"></select>
+          <select id="c-consent" class="field slim">
+            <option value="">الموافقة: الكل</option>
+            <option value="1">موافق</option>
+            <option value="0">غير موافق</option>
+          </select>
+          <select id="c-dnc" class="field slim">
+            <option value="">DNC: الكل</option>
+            <option value="1">Do Not Contact فقط</option>
+            <option value="0">مش في DNC</option>
+          </select>
+        </div>
+        <div class="table-wrap"><table class="table" id="contacts-table"></table></div>
+        <div class="row row-between">
+          <span class="hint" id="contacts-info"></span>
+          <div class="row" style="margin:0">
+            <button class="btn btn-ghost" id="c-prev">السابق</button>
+            <button class="btn btn-ghost" id="c-next">التالي</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- -------------------------------------------------------- groups -->
+    <section class="view" id="view-groups">
+      <header class="view-head">
+        <div><h1>المجموعات</h1><p>تقسيم جهات الاتصال، ومجموعات VIP.</p></div>
+        <div class="row" style="margin:0">
+          <input id="new-group-name" class="field slim" placeholder="اسم مجموعة جديدة" />
+          <label class="check"><input type="checkbox" id="new-group-vip" /> VIP</label>
+          <button class="btn btn-primary" id="btn-create-group">إنشاء</button>
+        </div>
+      </header>
+      <div class="card"><div class="group-list" id="group-list"></div></div>
+    </section>
+
+    <!-- ----------------------------------------------------- templates -->
+    <section class="view" id="view-templates">
+      <header class="view-head"><div><h1>القوالب</h1><p>رسايل محفوظة بمتغيرات.</p></div></header>
+      <div class="card">
+        <div class="grid-2">
+          <input id="tpl-name" class="field" placeholder="اسم القالب" />
+          <button class="btn btn-primary" id="btn-save-tpl">حفظ القالب</button>
+        </div>
+        <textarea id="tpl-body" class="field textarea" rows="5" placeholder="نص القالب… استخدم {name} أو {A}"></textarea>
+        <div class="tpl-list" id="tpl-list"></div>
+      </div>
+    </section>
+
+    <!-- ---------------------------------------------------------- send -->
+    <section class="view" id="view-send">
+      <header class="view-head">
+        <div><h1>الإرسال</h1><p>رسالة واحدة، لناس تختارهم، على دفعات.</p></div>
         <div class="head-actions">
           <button class="btn btn-ghost" id="btn-dry">تجربة بدون إرسال</button>
           <button class="btn btn-primary" id="btn-review">مراجعة الإرسال</button>
@@ -59,10 +154,7 @@
       </header>
 
       <div class="card">
-        <div class="card-head">
-          <h2>الرسالة</h2>
-          <div class="tpl-chips" id="tpl-chips"></div>
-        </div>
+        <div class="card-head"><h2>الرسالة</h2><div class="tpl-chips" id="tpl-chips"></div></div>
         <textarea id="message" class="field textarea" rows="6" placeholder="اكتب الرسالة…"></textarea>
         <div class="row row-between">
           <div class="tokens" id="tokens">
@@ -72,10 +164,7 @@
             <button class="token" data-token="{A}">{A}</button>
             <span class="hint" id="token-hint"></span>
           </div>
-          <label class="btn btn-quiet file-btn">
-            صورة
-            <input type="file" id="image" accept="image/*" hidden />
-          </label>
+          <label class="btn btn-quiet file-btn">صورة<input type="file" id="image" accept="image/*" hidden /></label>
         </div>
         <div class="attach" id="attach" hidden></div>
       </div>
@@ -90,17 +179,13 @@
             <button data-target="all">الكل</button>
           </div>
         </div>
-
-        <div class="row" id="group-row" hidden>
-          <select id="group-select" class="field"></select>
-          <span class="hint" id="group-count"></span>
-        </div>
-
+        <div class="row" id="group-row" hidden><select id="group-select" class="field"></select><span class="hint" id="group-count"></span></div>
         <div class="row" id="picker-row">
           <input id="contact-search" class="field" placeholder="ابحث بالاسم أو الرقم" />
           <button class="btn btn-quiet" id="btn-select-none">مسح التحديد</button>
         </div>
         <div class="contact-list" id="contact-list"></div>
+        <p class="hint" id="dnc-note"></p>
       </div>
 
       <div class="card">
@@ -115,117 +200,23 @@
       </div>
 
       <div class="card" id="progress-card" hidden>
-        <div class="card-head">
-          <h2 id="progress-title">جارٍ الإرسال</h2>
-          <button class="btn btn-ghost" id="btn-stop">إيقاف</button>
-        </div>
+        <div class="card-head"><h2 id="progress-title">جارٍ الإرسال</h2><button class="btn btn-ghost" id="btn-stop">إيقاف</button></div>
         <div class="progress"><div class="progress-fill" id="progress-fill"></div></div>
-        <div class="row row-between">
-          <span class="hint" id="progress-label"></span>
-          <span class="hint" id="progress-counts"></span>
-        </div>
+        <div class="row row-between"><span class="hint" id="progress-label"></span><span class="hint" id="progress-counts"></span></div>
         <ul class="log" id="log"></ul>
-      </div>
-    </section>
-
-    <!-- ------------------------------------------------------ contacts -->
-    <section class="view" id="view-contacts">
-      <header class="view-head">
-        <div>
-          <h1>جهات الاتصال</h1>
-          <p>من واتساب أو من ملف إكسل.</p>
-        </div>
-        <button class="btn btn-ghost" id="btn-import-toggle">استيراد من إكسل</button>
-      </header>
-
-      <div class="card" id="import-card" hidden>
-        <div class="card-head"><h2>استيراد ملف</h2><span class="hint">xlsx أو csv. أول صف بيتقرأ كعناوين لو مش أرقام.</span></div>
-        <label class="drop" id="drop">
-          <input type="file" id="sheet" accept=".xlsx,.csv" hidden />
-          <span id="drop-label">اختار ملف أو اسحبه هنا</span>
-        </label>
-
-        <div id="import-preview" hidden>
-          <div class="grid-3">
-            <label>عمود الأسماء<select id="name-col" class="field"></select></label>
-            <label>عمود الأرقام<select id="phone-col" class="field"></select></label>
-            <label>حطهم في مجموعة (اختياري)<input id="import-group" class="field" placeholder="مثال: عملاء ديسمبر" /></label>
-          </div>
-          <label class="check"><input type="checkbox" id="import-vip" /> مجموعة VIP</label>
-          <div class="table-wrap"><table class="table" id="import-table"></table></div>
-          <div class="row row-between">
-            <span class="hint" id="import-info"></span>
-            <button class="btn btn-primary" id="btn-import">استيراد</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="row row-between">
-          <input id="contacts-search" class="field" placeholder="ابحث" />
-          <span class="hint" id="contacts-total"></span>
-        </div>
-        <div class="contact-list tall" id="contacts-list"></div>
-        <div class="row" id="bulk-row" hidden>
-          <span class="hint" id="bulk-count"></span>
-          <select id="bulk-group" class="field slim"></select>
-          <button class="btn btn-quiet" id="btn-add-to-group">إضافة للمجموعة</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- -------------------------------------------------------- groups -->
-    <section class="view" id="view-groups">
-      <header class="view-head">
-        <div>
-          <h1>المجموعات</h1>
-          <p>تقسيم جهات الاتصال، ومجموعات VIP للوصول السريع.</p>
-        </div>
-        <div class="row">
-          <input id="new-group-name" class="field slim" placeholder="اسم مجموعة جديدة" />
-          <label class="check"><input type="checkbox" id="new-group-vip" /> VIP</label>
-          <button class="btn btn-primary" id="btn-create-group">إنشاء</button>
-        </div>
-      </header>
-      <div class="card">
-        <div class="group-list" id="group-list"></div>
-      </div>
-    </section>
-
-    <!-- ----------------------------------------------------- templates -->
-    <section class="view" id="view-templates">
-      <header class="view-head">
-        <div>
-          <h1>القوالب</h1>
-          <p>رسايل محفوظة تستخدمها في أي وقت.</p>
-        </div>
-      </header>
-      <div class="card">
-        <div class="grid-2">
-          <input id="tpl-name" class="field" placeholder="اسم القالب" />
-          <button class="btn btn-primary" id="btn-save-tpl">حفظ القالب</button>
-        </div>
-        <textarea id="tpl-body" class="field textarea" rows="5" placeholder="نص القالب…"></textarea>
-        <div class="tpl-list" id="tpl-list"></div>
       </div>
     </section>
 
     <!-- ------------------------------------------------------- account -->
     <section class="view" id="view-account">
       <header class="view-head">
-        <div>
-          <h1>الحساب</h1>
-          <p>الربط، البروفايل، والستوري.</p>
-        </div>
+        <div><h1>الحساب</h1><p>الربط، البروفايل، والستوري.</p></div>
         <button class="btn btn-ghost" id="btn-logout">خروج من الجهاز</button>
       </header>
 
-      <div class="card" id="connect-card">
+      <div class="card">
         <div class="card-head"><h2>الربط</h2><span class="hint">واتساب ← الأجهزة المرتبطة ← ربط جهاز</span></div>
-        <div class="qr-wrap">
-          <img id="qr" alt="" hidden />
-          <div class="qr-empty" id="qr-empty">مفيش كود</div>
-        </div>
+        <div class="qr-wrap"><img id="qr" alt="" hidden /><div class="qr-empty" id="qr-empty">مفيش كود</div></div>
         <div class="row">
           <button class="btn btn-ghost" id="btn-connect">تحديث</button>
           <input id="pair-phone" class="field slim" placeholder="201012345678" />
@@ -235,7 +226,7 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h2>البروفايل</h2></div>
+        <div class="card-head"><h2>البروفايل</h2><span class="hint">معاينة قبل الحفظ</span></div>
         <div class="profile">
           <img id="avatar" class="avatar" alt="" hidden />
           <div class="avatar avatar-empty" id="avatar-empty">?</div>
@@ -246,27 +237,23 @@
             </div>
             <div class="grid-2">
               <label>الاسم<input id="profile-name" class="field" maxlength="25" /></label>
-              <button class="btn btn-quiet" id="btn-save-name">حفظ الاسم</button>
+              <button class="btn btn-quiet" id="btn-preview-name">معاينة</button>
             </div>
             <div class="grid-2">
               <label>النبذة<input id="profile-about" class="field" maxlength="139" /></label>
-              <button class="btn btn-quiet" id="btn-save-about">حفظ النبذة</button>
+              <button class="btn btn-quiet" id="btn-preview-about">معاينة</button>
             </div>
+            <p class="hint" id="profile-status"></p>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><h2>ستوري</h2><span class="hint">نص أو صورة، لكل الناس أو لمجموعة.</span></div>
+        <div class="card-head"><h2>ستوري</h2><span class="hint">الجمهور في واتساب إعداد على مستوى الحساب، مش لكل ستوري.</span></div>
         <textarea id="status-text" class="field textarea" rows="3" placeholder="نص الستوري…"></textarea>
         <div class="row">
-          <select id="status-target" class="field slim">
-            <option value="all">كل جهات الاتصال</option>
-            <option value="vip">مجموعات VIP</option>
-            <option value="group">مجموعة</option>
-          </select>
-          <select id="status-group" class="field slim" hidden></select>
           <button class="btn btn-primary" id="btn-post-status">نشر</button>
+          <span class="hint" id="status-result"></span>
         </div>
       </div>
     </section>
@@ -274,22 +261,7 @@
 </div>
 
 <div class="modal" id="modal" hidden>
-  <div class="modal-panel">
-    <div class="modal-head">
-      <h2>تأكيد الإرسال</h2>
-      <button class="icon-btn" id="modal-close" aria-label="إغلاق">×</button>
-    </div>
-    <div class="modal-body">
-      <p class="summary" id="modal-summary"></p>
-      <div class="preview" id="modal-preview"></div>
-      <div class="modal-list" id="modal-list"></div>
-      <label class="check"><input type="checkbox" id="modal-confirm" /> راجعت المستلمين والنص، وأكد الإرسال.</label>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" id="modal-cancel">إلغاء</button>
-      <button class="btn btn-primary" id="modal-send" disabled>إرسال</button>
-    </div>
-  </div>
+  <div class="modal-panel" id="modal-panel"></div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
