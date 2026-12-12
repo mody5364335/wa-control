@@ -330,7 +330,7 @@ export function importContacts(rows = [], { updateExisting = false, sourceDetail
   let invalid = 0
 
   for (const row of rows) {
-    const phone = String(row.phone || '').replace(/\D/g, '')
+    const phone = String(row.phone || row.number || '').replace(/\D/g, '')
     if (!phone || phone.length < 8 || phone.length > 15) {
       invalid += 1
       continue
@@ -418,6 +418,27 @@ export function groupRemoveMembers(id, contactIds = []) {
   const stmt = db.prepare('DELETE FROM group_members WHERE group_id = ? AND contact_id = ?')
   for (const cid of contactIds) stmt.run(id, cid)
   return groupGet(id)
+}
+
+export function tagGroupMembers(groupId, tagName) {
+  const tagId = tagEnsure(tagName)
+  if (!tagId) return 0
+  const members = db.prepare('SELECT contact_id FROM group_members WHERE group_id = ?').all(groupId)
+  const stmt = db.prepare('INSERT OR IGNORE INTO contact_tags (contact_id, tag_id) VALUES (?, ?)')
+  for (const m of members) stmt.run(m.contact_id, tagId)
+  logActivity('group.tag', `${groupId}: ${tagName}`)
+  return members.length
+}
+
+export function moveMembers(fromGroupId, toGroupId, contactIds = []) {
+  const add = db.prepare('INSERT OR IGNORE INTO group_members (group_id, contact_id) VALUES (?, ?)')
+  const del = db.prepare('DELETE FROM group_members WHERE group_id = ? AND contact_id = ?')
+  for (const id of contactIds) {
+    add.run(toGroupId, id)
+    if (fromGroupId) del.run(fromGroupId, id)
+  }
+  logActivity('group.move', `${fromGroupId} -> ${toGroupId}: ${contactIds.length}`)
+  return { from: fromGroupId ? groupGet(fromGroupId) : null, to: groupGet(toGroupId) }
 }
 
 export function groupDelete(id) {
