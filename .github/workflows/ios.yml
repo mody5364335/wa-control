@@ -78,6 +78,19 @@ jobs:
           zip -qry wa-control-unsigned.ipa Payload
           ls -la
           du -h wa-control-unsigned.ipa
+          echo "--- what is inside the app ---"
+          du -sh Payload/wa-control.app
+          ls Payload/wa-control.app
+          echo "--- bundle id and version ---"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/wa-control.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Payload/wa-control.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/wa-control.app/Info.plist
+          echo "--- embedded node project ---"
+          ls Payload/wa-control.app/nodejs-project | head
+          ls Payload/wa-control.app/nodejs-project/app | head
+          ls Payload/wa-control.app/Frameworks
+          echo "--- binary architectures ---"
+          lipo -info Payload/wa-control.app/wa-control
 
       - uses: actions/upload-artifact@v4
         with:
