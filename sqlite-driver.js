@@ -14,12 +14,21 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
-const require = createRequire(import.meta.url)
+// Works from ESM source and from the CommonJS bundle used for the single-file executable,
+// where import.meta.url is empty and the global require is the one to use.
+const nodeRequire = (() => {
+  try {
+    return createRequire(import.meta.url)
+  } catch {
+    return require
+  }
+})()
 
 let native = null
+let sqljs = null
 try {
   // DB_ENGINE=sqljs forces the portable engine, which is how the iOS build runs.
-  if (process.env.DB_ENGINE !== 'sqljs') native = await import('node:sqlite')
+  if (process.env.DB_ENGINE !== 'sqljs') native = nodeRequire('node:sqlite')
 } catch {
   native = null
 }
@@ -28,20 +37,14 @@ export const engine = native ? 'node:sqlite' : 'sql.js'
 
 class SqlJsDatabase {
   constructor(file) {
+    if (!sqljs) {
+      throw new Error('The portable database engine is not initialised. Call initPortableEngine() first.')
+    }
     this.file = file
     this.pending = null
-    this.SQL = null
     this.db = null
-    this.ready = this.#open()
-  }
-
-  async #open() {
-    const initSqlJs = require('sql.js')
-    const wasmDir = path.dirname(require.resolve('sql.js/dist/sql-wasm.wasm'))
-    this.SQL = await initSqlJs({ locateFile: (name) => path.join(wasmDir, name) })
-    const bytes = fs.existsSync(this.file) ? fs.readFileSync(this.file) : null
-    this.db = bytes && bytes.length ? new this.SQL.Database(bytes) : new this.SQL.Database()
-    return this
+    const bytes = fs.existsSync(file) ? fs.readFileSync(file) : null
+    this.db = bytes && bytes.length ? new sqljs.Database(bytes) : new sqljs.Database()
   }
 
   #flush() {
@@ -93,6 +96,18 @@ class SqlJsDatabase {
       stmt.free()
     }
   }
+}
+
+/**
+ * Loads the WebAssembly SQLite build used where node:sqlite does not exist (Node 18 on iOS).
+ * Runs before the app's own modules are imported; a no-op when node:sqlite is available.
+ */
+export async function initPortableEngine() {
+  if (native || sqljs) return engine
+  const initSqlJs = nodeRequire('sql.js')
+  const wasmDir = path.dirname(nodeRequire.resolve('sql.js/dist/sql-wasm.wasm'))
+  sqljs = await initSqlJs({ locateFile: (name) => path.join(wasmDir, name) })
+  return engine
 }
 
 export class DatabaseSync {
