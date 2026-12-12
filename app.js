@@ -1065,7 +1065,7 @@ $('#status-image').addEventListener('change', async (event) => {
 })
 
 $('#btn-preview-status').addEventListener('click', () => {
-  const text = $('#status-text').value
+  const text = $('#status-body').value
   if (!text.trim() && !statusImage) return toast('اكتب نص أو اختار صورة.', 'err')
   openModal(`
     <div class="modal-head"><h2>معاينة الستوري</h2><button class="icon-btn" data-close>×</button></div>
@@ -1083,7 +1083,7 @@ $('#btn-preview-status').addEventListener('click', () => {
       closeModal()
       $('#status-result').textContent = 'تم النشر.'
       $('#status-result').className = 'hint'
-      $('#status-text').value = ''
+      $('#status-body').value = ''
       statusImage = null
       $('#status-image-name').textContent = ''
     } catch (err) {
