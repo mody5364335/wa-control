@@ -994,13 +994,24 @@ $('#btn-logout').addEventListener('click', async () => {
 $('#photo').addEventListener('change', async (event) => {
   const file = event.target.files?.[0]
   if (!file) return
-  try {
-    await api('/api/profile/photo', { method: 'POST', body: { image: await readFile(file) } })
-    await loadProfile()
-    toast('اتغيرت الصورة.', 'ok')
-  } catch (err) {
-    toast(err.message, 'err')
-  }
+  const image = await readFile(file)
+  openModal(`
+    <div class="modal-head"><h2>معاينة صورة البروفايل</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body"><img src="${image}" alt="" style="width:160px;height:160px;border-radius:50%;object-fit:cover;display:block;margin:0 auto;border:1px solid var(--line)" /></div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-photo">حفظ الصورة</button></div>
+  `)
+  $('#do-photo').addEventListener('click', async () => {
+    try {
+      await api('/api/profile/photo', { method: 'POST', body: { image } })
+      closeModal()
+      await loadProfile()
+      $('#profile-status').textContent = 'اتغيرت الصورة.'
+      toast('اتغيرت الصورة.', 'ok')
+    } catch (err) {
+      closeModal()
+      $('#profile-status').textContent = `فشل تغيير الصورة: ${err.message}`
+    }
+  })
 })
 
 $('#btn-remove-photo').addEventListener('click', async () => {
@@ -1040,15 +1051,46 @@ function previewProfile(field) {
 $('#btn-preview-name').addEventListener('click', () => previewProfile('name'))
 $('#btn-preview-about').addEventListener('click', () => previewProfile('about'))
 
-$('#btn-post-status').addEventListener('click', async () => {
-  $('#status-result').textContent = 'بيتنشر…'
-  try {
-    await api('/api/status', { method: 'POST', body: { text: $('#status-text').value } })
-    $('#status-result').textContent = 'اتنشر.'
-    $('#status-text').value = ''
-  } catch (err) {
-    $('#status-result').textContent = `فشل: ${err.message}`
+let statusImage = null
+
+$('#status-image').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) {
+    statusImage = null
+    $('#status-image-name').textContent = ''
+    return
   }
+  statusImage = await readFile(file)
+  $('#status-image-name').textContent = file.name
+})
+
+$('#btn-preview-status').addEventListener('click', () => {
+  const text = $('#status-text').value
+  if (!text.trim() && !statusImage) return toast('اكتب نص أو اختار صورة.', 'err')
+  openModal(`
+    <div class="modal-head"><h2>معاينة الستوري</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body">
+      ${statusImage ? `<img src="${statusImage}" alt="" style="width:100%;border-radius:10px;border:1px solid var(--line)" />` : ''}
+      ${text.trim() ? `<div class="preview">${escapeHtml(text)}</div>` : ''}
+      <p class="hint">الجمهور مش بيختار لكل ستوري: واتساب بيستخدم إعداد الخصوصية على مستوى الحساب (جهات الاتصال / جهات الاتصال ما عدا… / المخصصين). الأداة بتنشر على الإعداد الموجود في حسابك.</p>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-status">نشر</button></div>
+  `)
+  $('#do-status').addEventListener('click', async () => {
+    $('#do-status').disabled = true
+    try {
+      await api('/api/status', { method: 'POST', body: { text, image: statusImage } })
+      closeModal()
+      $('#status-result').textContent = 'تم النشر.'
+      $('#status-result').className = 'hint'
+      $('#status-text').value = ''
+      statusImage = null
+      $('#status-image-name').textContent = ''
+    } catch (err) {
+      $('#status-result').textContent = `فشل النشر: ${err.message}`
+      closeModal()
+    }
+  })
 })
 
 /* ------------------------------------------------------------------- SSE */
