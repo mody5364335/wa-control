@@ -325,9 +325,20 @@ $('#btn-preview').addEventListener('click', async () => {
 
 $('#btn-send').addEventListener('click', async () => {
   const body = broadcastBody()
-  const type = body.target.type
-  const count = type === 'selected' ? state.selected.size : type === 'list' ? 'أعضاء القائمة' : 'كل جهات الاتصال'
-  if (!confirm(`إرسال الرسالة لـ ${count}؟ الرسائل بتتبعت واحدة واحدة بفاصل زمني.`)) return
+  // Always resolve the real recipient list first, so the confirm names who will get it.
+  let preview
+  try {
+    preview = await api('/api/broadcast', { method: 'POST', body: { ...body, dryRun: true } })
+  } catch (err) {
+    return toast(err.message, 'err')
+  }
+  if (!preview.total) return toast('مفيش مستلمين مطابقين.', 'err')
+  const names = preview.recipients.slice(0, 15).map((r) => r.name).join('، ')
+  const rest = preview.total > 15 ? ` و${preview.total - 15} غيرهم` : ''
+  const ok = confirm(
+    `هيتبعت لـ ${preview.total} جهة اتصال:\n${names}${rest}\n\nالرسايل بتتبعت واحدة واحدة بفاصل زمني. تأكيد الإرسال؟`,
+  )
+  if (!ok) return
   try {
     await api('/api/broadcast', { method: 'POST', body })
     $('#send-log').innerHTML = ''
