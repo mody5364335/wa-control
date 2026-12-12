@@ -487,6 +487,8 @@ function renderGroups() {
               </div>
               <div class="group-actions">
                 <button class="btn btn-quiet" data-members="${g.id}">الأعضاء</button>
+                <button class="btn btn-quiet" data-tag="${g.id}">وسم الكل</button>
+                <button class="btn btn-quiet" data-move="${g.id}">نقل أعضاء</button>
                 <button class="btn btn-quiet" data-vip="${g.id}">${g.vip ? 'إلغاء VIP' : 'VIP'}</button>
                 <button class="btn btn-quiet" data-rename="${g.id}">تعديل الاسم</button>
                 <button class="btn btn-quiet" data-del="${g.id}">حذف</button>
@@ -558,6 +560,10 @@ $('#group-list').addEventListener('click', async (event) => {
       })
     }
     if (members) await openMembersModal(group(members.dataset.members))
+    const tagBtn = event.target.closest('[data-tag]')
+    const moveBtn = event.target.closest('[data-move]')
+    if (tagBtn) await openGroupTagModal(group(tagBtn.dataset.tag))
+    if (moveBtn) await openGroupMoveModal(group(moveBtn.dataset.move))
   } catch (err) {
     toast(err.message, 'err')
   }
@@ -1081,3 +1087,218 @@ async function boot() {
 }
 
 boot()
+
+/* ---------------------------------------------------------------- import */
+
+function downloadCsv(filename, rows) {
+  const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n')
+  const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function openImportModal() {
+  openModal(
+    `
+    <div class="modal-head"><h2>استيراد من إكسل</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body">
+      <div id="imp-step1">
+        <label class="drop" id="imp-drop">
+          <input type="file" id="imp-file" accept=".xlsx,.csv" hidden />
+          <span id="imp-label">اختار ملف .xlsx أو .csv أو اسحبه هنا</span>
+        </label>
+      </div>
+      <div id="imp-step2" hidden>
+        <div class="grid-3">
+          <label>عمود الأسماء<select id="imp-name-col" class="field"></select></label>
+          <label>عمود الأرقام<select id="imp-phone-col" class="field"></select></label>
+          <label>حطهم في مجموعة<input id="imp-group" class="field" placeholder="اختياري" /></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="imp-vip" /> مجموعة VIP</label>
+          <label class="check"><input type="checkbox" id="imp-update" /> حدّث بيانات الموجودين</label>
+        </div>
+        <div class="table-wrap"><table class="table" id="imp-table"></table></div>
+        <p class="hint" id="imp-info"></p>
+      </div>
+      <div id="imp-step3" hidden>
+        <div class="stats" id="imp-report"></div>
+        <div class="table-wrap" id="imp-skipped-wrap" hidden><table class="table" id="imp-skipped"></table></div>
+      </div>
+      <div class="modal-error" id="imp-error"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-close>إغلاق</button>
+      <button class="btn btn-quiet" id="imp-download" hidden>تحميل التقرير</button>
+      <button class="btn btn-primary" id="imp-run" hidden>استيراد</button>
+    </div>
+  `,
+    { wide: true },
+  )
+
+  let file = null
+  let filename = ''
+  let preview = null
+  let report = null
+
+  const readAndPreview = async (chosen) => {
+    file = await readFile(chosen)
+    filename = chosen.name
+    $('#imp-label').textContent = filename
+    try {
+      preview = await api('/api/import/preview', { method: 'POST', body: { file, filename } })
+    } catch (err) {
+      $('#imp-error').textContent = err.message
+      return
+    }
+    const options = preview.columns
+      .map((c) => `<option value="${c.letter}">${c.letter} — ${escapeHtml(c.header || '')}${c.sample.length ? ` (${escapeHtml(c.sample[0])})` : ''}</option>`)
+      .join('')
+    $('#imp-name-col').innerHTML = options
+    $('#imp-phone-col').innerHTML = options
+    if (preview.guess.nameColumn) $('#imp-name-col').value = preview.guess.nameColumn
+    if (preview.guess.phoneColumn) $('#imp-phone-col').value = preview.guess.phoneColumn
+    const letters = preview.columns.map((c) => c.letter)
+    $('#imp-table').innerHTML = `<thead><tr>${letters.map((l) => `<th>${l}</th>`).join('')}</tr></thead><tbody>${preview.sample
+      .map((row) => `<tr>${letters.map((l) => `<td>${escapeHtml(row[l] || '')}</td>`).join('')}</tr>`)
+      .join('')}</tbody>`
+    $('#imp-info').textContent = `${preview.rowCount} صف · ${preview.sheet || ''}`
+    $('#imp-step2').hidden = false
+    $('#imp-run').hidden = false
+  }
+
+  $('#imp-file').addEventListener('change', (event) => {
+    const chosen = event.target.files?.[0]
+    if (chosen) readAndPreview(chosen)
+  })
+  const drop = $('#imp-drop')
+  drop.addEventListener('dragover', (event) => event.preventDefault())
+  drop.addEventListener('drop', (event) => {
+    event.preventDefault()
+    const chosen = event.dataTransfer?.files?.[0]
+    if (chosen) readAndPreview(chosen)
+  })
+
+  $('#imp-run').addEventListener('click', async () => {
+    if (!file) return
+    $('#imp-error').textContent = ''
+    $('#imp-run').disabled = true
+    try {
+      report = await api('/api/import', {
+        method: 'POST',
+        body: {
+          file,
+          filename,
+          nameColumn: $('#imp-name-col').value,
+          phoneColumn: $('#imp-phone-col').value,
+          groupName: $('#imp-group').value,
+          vip: $('#imp-vip').checked,
+          updateExisting: $('#imp-update').checked,
+        },
+      })
+      $('#imp-step1').hidden = true
+      $('#imp-step2').hidden = true
+      $('#imp-step3').hidden = false
+      $('#imp-run').hidden = true
+      $('#imp-download').hidden = false
+      $('#imp-report').innerHTML = [
+        ['إجمالي الصفوف', report.total],
+        ['أرقام صحيحة', report.added + report.duplicates + report.updated],
+        ['جديدة', report.added],
+        ['مكررة', report.duplicates],
+        ['غير صالحة', report.invalid],
+      ]
+        .map(([label, value]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div></div>`)
+        .join('')
+      if (report.skippedCount) {
+        $('#imp-skipped-wrap').hidden = false
+        $('#imp-skipped').innerHTML = `<thead><tr><th>القيمة</th><th>السبب</th></tr></thead><tbody>${report.skipped
+          .map((s) => `<tr><td>${escapeHtml(s.value)}</td><td class="muted-cell">${escapeHtml(s.reason)}</td></tr>`)
+          .join('')}</tbody>`
+      }
+      await Promise.all([loadContacts(), loadLookups(), loadPicker()])
+    } catch (err) {
+      $('#imp-error').textContent = err.message
+      $('#imp-run').disabled = false
+    }
+  })
+
+  $('#imp-download').addEventListener('click', () => {
+    if (!report) return
+    downloadCsv(`import-report-${Date.now()}.csv`, [
+      ['إجمالي الصفوف', 'أرقام صحيحة', 'جديدة', 'مكررة', 'غير صالحة', 'تم تحديثها'],
+      [report.total, report.added + report.duplicates + report.updated, report.added, report.duplicates, report.invalid, report.updated],
+      [],
+      ['قيمة مرفوضة', 'السبب'],
+      ...report.skipped.map((s) => [s.value, s.reason]),
+    ])
+  })
+}
+
+$('#btn-import-open').addEventListener('click', openImportModal)
+
+/* ------------------------------------------------------- group bulk ops */
+
+async function openGroupTagModal(group) {
+  openModal(`
+    <div class="modal-head"><h2>وسم كل أعضاء ${escapeHtml(group.name)}</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body"><input id="gt-tag" class="field" placeholder="اسم الوسم" /></div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="gt-save">إضافة الوسم</button></div>
+  `)
+  $('#gt-save').addEventListener('click', async () => {
+    try {
+      const { tagged } = await api(`/api/groups/${group.id}/tag`, { method: 'POST', body: { tag: $('#gt-tag').value } })
+      closeModal()
+      toast(`اتضاف الوسم لـ ${tagged} جهة اتصال.`, 'ok')
+      loadContacts()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+  })
+}
+
+async function openGroupMoveModal(group) {
+  const data = await api(`/api/groups/${group.id}`)
+  const others = state.groups.filter((g) => g.id !== group.id)
+  if (!others.length) return toast('محتاج مجموعة تانية تنقل لها.', 'err')
+  const members = await api('/api/contacts?limit=500&group=' + group.id)
+  openModal(
+    `
+    <div class="modal-head"><h2>نقل أعضاء من ${escapeHtml(group.name)}</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="modal-body">
+      <label>المجموعة الهدف<select id="gm-target" class="field">${others.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}</select></label>
+      <div class="contact-list tall" id="gm-list">${members.contacts
+        .map(
+          (c) => `<label class="contact"><input type="checkbox" data-id="${c.id}" /><span class="name">${escapeHtml(c.name || '—')}</span><span class="num">+${escapeHtml(c.phone)}</span></label>`,
+        )
+        .join('')}</div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="gm-go">نقل</button></div>
+  `,
+    { wide: true },
+  )
+  const chosen = new Set()
+  $('#gm-list').addEventListener('change', (event) => {
+    const box = event.target.closest('input[type="checkbox"]')
+    if (!box) return
+    if (box.checked) chosen.add(Number(box.dataset.id))
+    else chosen.delete(Number(box.dataset.id))
+  })
+  $('#gm-go').addEventListener('click', async () => {
+    try {
+      await api(`/api/groups/${group.id}/move`, { method: 'POST', body: { toGroupId: Number($('#gm-target').value), contactIds: [...chosen] } })
+      closeModal()
+      toast('اتنقلوا.', 'ok')
+      loadGroupsView()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+  })
+  void data
+}
