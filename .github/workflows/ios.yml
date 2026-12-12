@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-13  # Intel runner; the arm64 macOS label is not available on this account
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
