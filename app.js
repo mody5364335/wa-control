@@ -201,6 +201,11 @@ $('#group-select').addEventListener('change', (event) => {
   renderPlan()
 })
 
+const PLAN_INPUTS = ['#batch-size', '#batch-pause', '#delay-min', '#delay-max']
+PLAN_INPUTS.forEach((sel) => {
+  $(sel).addEventListener('input', renderPlan)
+})
+
 $('#message').addEventListener('input', renderTokenHint)
 
 function renderTokenHint() {
