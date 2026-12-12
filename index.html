@@ -28,6 +28,10 @@
         <svg viewBox="0 0 24 24"><path d="M5 5h14v10H9l-4 4V5z"/></svg>
         القوالب
       </button>
+      <button class="nav-item" data-view="campaigns">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="15" r="3"/></svg>
+        الحملات
+      </button>
       <button class="nav-item" data-view="send">
         <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
         الإرسال
@@ -144,12 +148,22 @@
       </div>
     </section>
 
+    <!-- ----------------------------------------------------- campaigns -->
+    <section class="view" id="view-campaigns">
+      <header class="view-head">
+        <div><h1>الحملات</h1><p>إنشاء، تشغيل، إيقاف مؤقت، ومتابعة كل مستلم.</p></div>
+        <div class="head-actions"><button class="btn btn-ghost" data-goto="send">حملة من شاشة الإرسال</button></div>
+      </header>
+      <div class="card"><div class="campaign-list" id="campaign-list"></div></div>
+    </section>
+
     <!-- ---------------------------------------------------------- send -->
     <section class="view" id="view-send">
       <header class="view-head">
         <div><h1>الإرسال</h1><p>رسالة واحدة، لناس تختارهم، على دفعات.</p></div>
         <div class="head-actions">
           <button class="btn btn-ghost" id="btn-dry">تجربة بدون إرسال</button>
+          <button class="btn btn-ghost" id="btn-save-campaign">حفظ كحملة</button>
           <button class="btn btn-primary" id="btn-review">مراجعة الإرسال</button>
         </div>
       </header>
