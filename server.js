@@ -328,7 +328,8 @@ app.post('/api/import', wrap(async (req, res) => {
     group = groupCreate({ name: String(groupName).trim(), vip: !!vip, contactIds: ids })
   }
   logActivity('import', `${filename}: ${report.added} added`)
-  res.json({ ...report, invalid: report.invalid + skipped.length, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
+  const invalid = report.invalid + skipped.length
+  res.json({ ...report, total: report.total + skipped.length, invalid, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
 }))
 
 /* ----------------------------------------------------------------- groups */
