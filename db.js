@@ -1,11 +1,19 @@
 import { DatabaseSync, engine as dbEngine } from './sqlite-driver.js'
 import fs from 'node:fs'
 import path from 'node:path'
-import { isSea } from 'node:sea'
 
 // In a packaged executable the data folder sits next to the program, so it survives restarts
 // and moves with it; running from source keeps ./data as before.
-const PACKAGED_DIR = process.pkg || isSea() ? path.dirname(process.execPath) : null
+const PACKAGED_DIR = (() => {
+  if (process.pkg) return path.dirname(process.execPath) // pkg-built binary
+  // Single-file executables (Node SEA) run from the program's own path. Node 18 (the iOS
+  // runtime) has no node:sea, hence the optional lookup.
+  try {
+    return globalThis.__waIsSea ? path.dirname(process.execPath) : null
+  } catch {
+    return null
+  }
+})()
 export const DATA_DIR = path.resolve(
   process.env.DATA_DIR || (PACKAGED_DIR ? path.join(PACKAGED_DIR, 'data') : path.join(process.cwd(), 'data')),
 )
@@ -25,9 +33,6 @@ if (fs.existsSync(INCOMING_DB)) {
 
 export const db = new DatabaseSync(DB_PATH)
 export const ENGINE = dbEngine
-// The portable engine loads its WebAssembly build asynchronously; wait for it once here so
-// every caller below can use the database synchronously, exactly like node:sqlite.
-if (db.ready) await db.ready
 try {
   db.exec('PRAGMA journal_mode = WAL')
 } catch {
