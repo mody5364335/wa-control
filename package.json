@@ -1,0 +1,29 @@
+{
+  "name": "wa-control",
+  "version": "1.0.0",
+  "description": "Local WhatsApp Web control panel: profile photo, name, about, status and broadcast messages to chosen contacts",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "whatsapp",
+    "whatsapp-web",
+    "baileys",
+    "broadcast",
+    "status"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.18",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}
