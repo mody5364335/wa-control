@@ -1,0 +1,601 @@
+import { DatabaseSync } from 'node:sqlite'
+import fs from 'node:fs'
+import path from 'node:path'
+
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'))
+export const DB_PATH = path.join(DATA_DIR, 'wa-control.db')
+
+fs.mkdirSync(DATA_DIR, { recursive: true })
+
+export const db = new DatabaseSync(DB_PATH)
+db.exec('PRAGMA journal_mode = WAL')
+db.exec('PRAGMA foreign_keys = ON')
+
+const now = () => new Date().toISOString()
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS contacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL UNIQUE,
+  alt_phone TEXT,
+  name TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
+  source_detail TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  consent INTEGER NOT NULL DEFAULT 0,
+  consent_at TEXT,
+  consent_source TEXT,
+  dnc INTEGER NOT NULL DEFAULT 0,
+  dnc_at TEXT,
+  dnc_reason TEXT,
+  notes TEXT,
+  fields TEXT
+);
+CREATE INDEX IF NOT EXISTS contacts_name_idx ON contacts(name);
+CREATE INDEX IF NOT EXISTS contacts_created_idx ON contacts(created_at);
+
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  color TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS contact_tags (
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (contact_id, tag_id)
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  vip INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  PRIMARY KEY (group_id, contact_id)
+);
+
+CREATE TABLE IF NOT EXISTS templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  detail TEXT,
+  at TEXT NOT NULL
+);
+`)
+
+try {
+  db.exec('ALTER TABLE contacts ADD COLUMN fields TEXT')
+} catch {
+  /* column already there */
+}
+
+/* --------------------------------------------------------------- helpers */
+
+export const jidFor = (phone) => `${phone}@s.whatsapp.net`
+export const phoneFromJid = (jid) => String(jid || '').split('@')[0].split(':')[0]
+
+export function logActivity(kind, detail = '') {
+  db.prepare('INSERT INTO activity (kind, detail, at) VALUES (?, ?, ?)').run(kind, String(detail), now())
+}
+
+/* ------------------------------------------------------------------ tags */
+
+export function tagsAll() {
+  return db.prepare('SELECT id, name, color FROM tags ORDER BY name COLLATE NOCASE').all()
+}
+
+export function tagEnsure(name) {
+  const clean = String(name || '').trim()
+  if (!clean) return null
+  const existing = db.prepare('SELECT id FROM tags WHERE name = ? COLLATE NOCASE').get(clean)
+  if (existing) return existing.id
+  const info = db.prepare('INSERT INTO tags (name, created_at) VALUES (?, ?)').run(clean, now())
+  return Number(info.lastInsertRowid)
+}
+
+function tagsFor(contactId) {
+  return db
+    .prepare('SELECT t.id, t.name FROM tags t JOIN contact_tags ct ON ct.tag_id = t.id WHERE ct.contact_id = ? ORDER BY t.name COLLATE NOCASE')
+    .all(contactId)
+}
+
+function groupsFor(contactId) {
+  return db
+    .prepare('SELECT g.id, g.name, g.vip FROM groups g JOIN group_members gm ON gm.group_id = g.id WHERE gm.contact_id = ? ORDER BY g.name')
+    .all(contactId)
+}
+
+function shapeContact(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    phone: row.phone,
+    jid: jidFor(row.phone),
+    altPhone: row.alt_phone || '',
+    name: row.name || '',
+    source: row.source,
+    sourceDetail: row.source_detail || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    consent: !!row.consent,
+    consentAt: row.consent_at,
+    consentSource: row.consent_source,
+    dnc: !!row.dnc,
+    dncAt: row.dnc_at,
+    dncReason: row.dnc_reason || '',
+    notes: row.notes || '',
+    fields: (() => {
+      try {
+        return row.fields ? JSON.parse(row.fields) : {}
+      } catch {
+        return {}
+      }
+    })(),
+    tags: tagsFor(row.id),
+    groups: groupsFor(row.id),
+  }
+}
+
+/* -------------------------------------------------------------- contacts */
+
+const SORTS = {
+  name: 'c.name COLLATE NOCASE ASC',
+  name_desc: 'c.name COLLATE NOCASE DESC',
+  newest: 'c.created_at DESC',
+  oldest: 'c.created_at ASC',
+  updated: 'c.updated_at DESC',
+}
+
+export function contactsList({ q = '', sort = 'newest', groupId = null, tagId = null, consent = null, dnc = null, page = 1, limit = 50 } = {}) {
+  const where = []
+  const params = []
+
+  if (q) {
+    where.push('(c.name LIKE ? OR c.phone LIKE ? OR IFNULL(c.alt_phone, \'\') LIKE ? OR IFNULL(c.notes, \'\') LIKE ?)')
+    const like = `%${q}%`
+    params.push(like, like, like, like)
+  }
+  if (groupId) {
+    where.push('EXISTS (SELECT 1 FROM group_members gm WHERE gm.contact_id = c.id AND gm.group_id = ?)')
+    params.push(groupId)
+  }
+  if (tagId) {
+    where.push('EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = c.id AND ct.tag_id = ?)')
+    params.push(tagId)
+  }
+  if (consent === true) where.push('c.consent = 1')
+  if (consent === false) where.push('c.consent = 0')
+  if (dnc === true) where.push('c.dnc = 1')
+  if (dnc === false) where.push('c.dnc = 0')
+
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const order = SORTS[sort] || SORTS.newest
+  const size = Math.min(Math.max(Number(limit) || 50, 1), 500)
+  const offset = (Math.max(Number(page) || 1, 1) - 1) * size
+
+  const total = db.prepare(`SELECT COUNT(*) AS n FROM contacts c ${whereSql}`).get(...params).n
+  const rows = db
+    .prepare(`SELECT c.* FROM contacts c ${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
+    .all(...params, size, offset)
+
+  return { total, page: Number(page) || 1, limit: size, contacts: rows.map(shapeContact) }
+}
+
+export function contactGet(id) {
+  return shapeContact(db.prepare('SELECT * FROM contacts WHERE id = ?').get(id))
+}
+
+export function contactByPhone(phone) {
+  return shapeContact(db.prepare('SELECT * FROM contacts WHERE phone = ?').get(phone))
+}
+
+export function contactCreate({ name = '', phone, altPhone = '', tags = [], consent = false, consentSource = '', notes = '', source = 'manual', sourceDetail = '', fields = null }) {
+  const clean = String(phone || '').replace(/\D/g, '')
+  if (clean.length < 8) throw Object.assign(new Error('رقم غير صالح.'), { statusCode: 400 })
+  if (contactByPhone(clean)) throw Object.assign(new Error('الرقم ده موجود بالفعل.'), { statusCode: 409 })
+  const ts = now()
+  const info = db
+    .prepare(
+      `INSERT INTO contacts (phone, alt_phone, name, source, source_detail, created_at, updated_at, consent, consent_at, consent_source, notes, fields)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      clean,
+      altPhone || null,
+      name || '',
+      source,
+      sourceDetail || null,
+      ts,
+      ts,
+      consent ? 1 : 0,
+      consent ? ts : null,
+      consent ? consentSource || source : null,
+      notes || null,
+      fields ? JSON.stringify(fields) : null,
+    )
+  const id = Number(info.lastInsertRowid)
+  setTags(id, tags)
+  logActivity('contact.create', `${name} ${clean}`)
+  return contactGet(id)
+}
+
+export function contactUpdate(id, patch = {}) {
+  const current = db.prepare('SELECT * FROM contacts WHERE id = ?').get(id)
+  if (!current) throw Object.assign(new Error('جهة الاتصال مش موجودة.'), { statusCode: 404 })
+  const ts = now()
+
+  const phone = patch.phone !== undefined ? String(patch.phone).replace(/\D/g, '') : current.phone
+  if (phone !== current.phone) {
+    const clash = contactByPhone(phone)
+    if (clash && clash.id !== Number(id)) throw Object.assign(new Error('الرقم ده مستخدم في جهة اتصال تانية.'), { statusCode: 409 })
+  }
+
+  const consent = patch.consent !== undefined ? (patch.consent ? 1 : 0) : current.consent
+  const consentAt = patch.consent !== undefined ? (patch.consent ? ts : null) : current.consent_at
+  const consentSource =
+    patch.consentSource !== undefined ? patch.consentSource : patch.consent ? current.consent_source || 'manual' : null
+
+  const dnc = patch.dnc !== undefined ? (patch.dnc ? 1 : 0) : current.dnc
+  const dncAt = patch.dnc !== undefined ? (patch.dnc ? ts : null) : current.dnc_at
+
+  db.prepare(
+    `UPDATE contacts SET name = ?, phone = ?, alt_phone = ?, notes = ?, consent = ?, consent_at = ?, consent_source = ?,
+       dnc = ?, dnc_at = ?, dnc_reason = ?, updated_at = ? WHERE id = ?`,
+  ).run(
+    patch.name !== undefined ? patch.name : current.name,
+    phone,
+    patch.altPhone !== undefined ? patch.altPhone || null : current.alt_phone,
+    patch.notes !== undefined ? patch.notes || null : current.notes,
+    consent,
+    consentAt,
+    consentSource,
+    dnc,
+    dncAt,
+    patch.dncReason !== undefined ? patch.dncReason || null : current.dnc_reason,
+    ts,
+    id,
+  )
+
+  if (patch.fields !== undefined) {
+    db.prepare('UPDATE contacts SET fields = ? WHERE id = ?').run(patch.fields ? JSON.stringify(patch.fields) : null, id)
+  }
+  if (Array.isArray(patch.tags)) setTags(id, patch.tags)
+  logActivity('contact.update', `${id}`)
+  return contactGet(id)
+}
+
+export function contactDelete(id) {
+  const info = db.prepare('DELETE FROM contacts WHERE id = ?').run(id)
+  logActivity('contact.delete', `${id}`)
+  return info.changes > 0
+}
+
+export function setTags(contactId, tags = []) {
+  db.prepare('DELETE FROM contact_tags WHERE contact_id = ?').run(contactId)
+  for (const name of tags) {
+    const tagId = tagEnsure(name)
+    if (tagId) db.prepare('INSERT OR IGNORE INTO contact_tags (contact_id, tag_id) VALUES (?, ?)').run(contactId, tagId)
+  }
+}
+
+/** Groups contacts that share a phone or an alt phone. */
+export function duplicates() {
+  const byPhone = db
+    .prepare(
+      `SELECT phone AS key, COUNT(*) AS n, GROUP_CONCAT(id) AS ids FROM contacts GROUP BY phone HAVING n > 1`,
+    )
+    .all()
+  const byAlt = db
+    .prepare(
+      `SELECT alt_phone AS key, COUNT(*) AS n, GROUP_CONCAT(id) AS ids FROM contacts
+       WHERE alt_phone IS NOT NULL AND alt_phone != '' GROUP BY alt_phone HAVING n > 1`,
+    )
+    .all()
+  const seen = new Set()
+  const out = []
+  for (const row of [...byPhone, ...byAlt]) {
+    const ids = String(row.ids).split(',').map(Number).filter(Boolean).sort((a, b) => a - b)
+    const key = ids.join('-')
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ key: row.key, contacts: ids.map((id) => contactGet(id)).filter(Boolean) })
+  }
+  return out
+}
+
+export function importContacts(rows = [], { updateExisting = false, sourceDetail = '' } = {}) {
+  let added = 0
+  let updated = 0
+  let duplicates = 0
+  let invalid = 0
+
+  for (const row of rows) {
+    const phone = String(row.phone || '').replace(/\D/g, '')
+    if (!phone || phone.length < 8 || phone.length > 15) {
+      invalid += 1
+      continue
+    }
+    const existing = contactByPhone(phone)
+    if (existing) {
+      duplicates += 1
+      if (updateExisting) {
+        contactUpdate(existing.id, {
+          name: row.name || existing.name,
+          fields: { ...(existing.fields || {}), ...(row.fields || {}) },
+          source: existing.source,
+        })
+        updated += 1
+      }
+      continue
+    }
+    contactCreate({
+      phone,
+      name: row.name || '',
+      fields: row.fields || null,
+      source: 'import',
+      sourceDetail,
+    })
+    added += 1
+  }
+
+  return { total: rows.length, added, updated, duplicates, invalid }
+}
+
+/* ---------------------------------------------------------------- groups */
+
+export function groupsAll() {
+  return db
+    .prepare(
+      `SELECT g.id, g.name, g.vip, g.created_at, g.updated_at,
+        (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.id) AS count
+       FROM groups g ORDER BY g.vip DESC, g.name COLLATE NOCASE`,
+    )
+    .all()
+    .map((g) => ({ ...g, vip: !!g.vip }))
+}
+
+export function groupCreate({ name, vip = false, contactIds = [] }) {
+  const ts = now()
+  const info = db.prepare('INSERT INTO groups (name, vip, created_at, updated_at) VALUES (?, ?, ?, ?)').run(String(name).trim(), vip ? 1 : 0, ts, ts)
+  const id = Number(info.lastInsertRowid)
+  groupAddMembers(id, contactIds)
+  logActivity('group.create', name)
+  return groupGet(id)
+}
+
+export function groupGet(id) {
+  const g = db.prepare('SELECT * FROM groups WHERE id = ?').get(id)
+  if (!g) return null
+  const members = db
+    .prepare('SELECT contact_id FROM group_members WHERE group_id = ?')
+    .all(id)
+    .map((r) => r.contact_id)
+  return { ...g, vip: !!g.vip, contactIds: members, count: members.length }
+}
+
+export function groupUpdate(id, patch = {}) {
+  const g = groupGet(id)
+  if (!g) return null
+  db.prepare('UPDATE groups SET name = ?, vip = ?, updated_at = ? WHERE id = ?').run(
+    patch.name !== undefined ? patch.name : g.name,
+    patch.vip !== undefined ? (patch.vip ? 1 : 0) : g.vip ? 1 : 0,
+    now(),
+    id,
+  )
+  if (Array.isArray(patch.contactIds)) {
+    db.prepare('DELETE FROM group_members WHERE group_id = ?').run(id)
+    groupAddMembers(id, patch.contactIds)
+  }
+  return groupGet(id)
+}
+
+export function groupAddMembers(id, contactIds = []) {
+  const stmt = db.prepare('INSERT OR IGNORE INTO group_members (group_id, contact_id) VALUES (?, ?)')
+  for (const cid of contactIds) if (cid) stmt.run(id, cid)
+}
+
+export function groupRemoveMembers(id, contactIds = []) {
+  const stmt = db.prepare('DELETE FROM group_members WHERE group_id = ? AND contact_id = ?')
+  for (const cid of contactIds) stmt.run(id, cid)
+  return groupGet(id)
+}
+
+export function groupDelete(id) {
+  const info = db.prepare('DELETE FROM groups WHERE id = ?').run(id)
+  return info.changes > 0
+}
+
+/* ------------------------------------------------------------- templates */
+
+export function templatesAll() {
+  return db.prepare('SELECT * FROM templates ORDER BY updated_at DESC').all()
+}
+
+export function templateCreate({ name, body }) {
+  const ts = now()
+  const info = db
+    .prepare('INSERT INTO templates (name, body, created_at, updated_at) VALUES (?, ?, ?, ?)')
+    .run(String(name || '').trim() || 'قالب بدون اسم', String(body || ''), ts, ts)
+  return db.prepare('SELECT * FROM templates WHERE id = ?').get(Number(info.lastInsertRowid))
+}
+
+export function templateUpdate(id, patch = {}) {
+  const t = db.prepare('SELECT * FROM templates WHERE id = ?').get(id)
+  if (!t) return null
+  db.prepare('UPDATE templates SET name = ?, body = ?, updated_at = ? WHERE id = ?').run(
+    patch.name !== undefined ? patch.name : t.name,
+    patch.body !== undefined ? patch.body : t.body,
+    now(),
+    id,
+  )
+  return db.prepare('SELECT * FROM templates WHERE id = ?').get(id)
+}
+
+export function templateDelete(id) {
+  return db.prepare('DELETE FROM templates WHERE id = ?').run(id).changes > 0
+}
+
+/* --------------------------------------------------------------- settings */
+
+const DEFAULT_SETTINGS = { batchSize: 5, batchPauseSec: 60, delayMin: 8, delayMax: 20, maxPerRun: 500 }
+
+export function settingsGet() {
+  const rows = db.prepare('SELECT key, value FROM settings').all()
+  const stored = Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)]))
+  return { ...DEFAULT_SETTINGS, ...stored }
+}
+
+export function settingsSave(patch = {}) {
+  const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+  for (const [key, value] of Object.entries(patch)) stmt.run(key, JSON.stringify(value))
+  return settingsGet()
+}
+
+/* --------------------------------------------------------------- whatsapp */
+
+/** Contacts pushed by the WhatsApp client. Never overwrites a name he set himself. */
+export function upsertWhatsAppContacts(list = []) {
+  let changed = 0
+  const ts = now()
+  for (const c of list) {
+    if (!c) continue
+    const rawId = c.id || c.jid
+    if (!rawId) continue
+    const jid = c.jid || (String(rawId).endsWith('@s.whatsapp.net') || String(rawId).endsWith('@g.us') ? rawId : null)
+    if (!jid || String(jid).endsWith('@g.us')) continue
+    const phone = phoneFromJid(jid)
+    if (!phone) continue
+    const existing = db.prepare('SELECT id, name FROM contacts WHERE phone = ?').get(phone)
+    if (existing) {
+      const nextName = c.name || c.notify || ''
+      if (nextName && !existing.name) {
+        db.prepare('UPDATE contacts SET name = ?, updated_at = ? WHERE id = ?').run(nextName, ts, existing.id)
+        changed += 1
+      }
+      continue
+    }
+    db.prepare(
+      `INSERT INTO contacts (phone, name, source, source_detail, created_at, updated_at) VALUES (?, ?, 'whatsapp', 'WhatsApp sync', ?, ?)`,
+    ).run(phone, c.name || c.notify || '', ts, ts)
+    changed += 1
+  }
+  return changed
+}
+
+/* -------------------------------------------------------------- dashboard */
+
+export function dashboard() {
+  const count = (sql, ...params) => db.prepare(sql).get(...params).n
+
+  const totalContacts = count('SELECT COUNT(*) AS n FROM contacts')
+  const vipContacts = count('SELECT COUNT(DISTINCT gm.contact_id) AS n FROM group_members gm JOIN groups g ON g.id = gm.group_id WHERE g.vip = 1')
+  const withConsent = count('SELECT COUNT(*) AS n FROM contacts WHERE consent = 1')
+  const dncCount = count('SELECT COUNT(*) AS n FROM contacts WHERE dnc = 1')
+  const groups = count('SELECT COUNT(*) AS n FROM groups')
+  const tags = count('SELECT COUNT(*) AS n FROM tags')
+  const templates = count('SELECT COUNT(*) AS n FROM templates')
+  const last7 = count("SELECT COUNT(*) AS n FROM contacts WHERE created_at >= datetime('now', '-7 days')")
+
+  const bySource = db.prepare('SELECT source, COUNT(*) AS n FROM contacts GROUP BY source ORDER BY n DESC').all()
+  const byDay = db
+    .prepare("SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM contacts GROUP BY day ORDER BY day DESC LIMIT 14")
+    .all()
+    .reverse()
+  const recentContacts = db.prepare('SELECT * FROM contacts ORDER BY created_at DESC LIMIT 5').all().map(shapeContact)
+  const recentActivity = db.prepare('SELECT * FROM activity ORDER BY at DESC LIMIT 10').all()
+
+  return {
+    totalContacts,
+    vipContacts,
+    withConsent,
+    dncCount,
+    groups,
+    tags,
+    templates,
+    last7,
+    bySource,
+    byDay,
+    recentContacts,
+    recentActivity,
+  }
+}
+
+/* -------------------------------------------------------------- migration */
+
+function readLegacy(name, fallback) {
+  try {
+    const file = path.join(DATA_DIR, name)
+    if (!fs.existsSync(file)) return fallback
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return fallback
+  }
+}
+
+export function migrateLegacyJson() {
+  const already = db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
+  if (already > 0) return { migrated: false }
+
+  const legacyContacts = readLegacy('contacts.json', [])
+  const legacyGroups = readLegacy('groups.json', [])
+  const legacyTemplates = readLegacy('templates.json', [])
+  const legacySettings = readLegacy('settings.json', null)
+
+  if (!legacyContacts.length && !legacyGroups.length && !legacyTemplates.length) return { migrated: false }
+
+  let contacts = 0
+  for (const c of legacyContacts) {
+    const phone = String(c.number || phoneFromJid(c.jid) || '').replace(/\D/g, '')
+    if (!phone) continue
+    try {
+      const created = contactCreate({
+        phone,
+        name: c.name || c.notify || '',
+        source: c.source === 'import' ? 'import' : 'whatsapp',
+        sourceDetail: 'legacy',
+        fields: c.fields || null,
+      })
+      if (created) contacts += 1
+    } catch {
+      /* duplicates are fine */
+    }
+  }
+
+  let groups = 0
+  for (const g of legacyGroups) {
+    const ids = (g.ids || [])
+      .map((jid) => {
+        const phone = phoneFromJid(jid)
+        const row = db.prepare('SELECT id FROM contacts WHERE phone = ?').get(phone)
+        return row ? row.id : null
+      })
+      .filter(Boolean)
+    groupCreate({ name: g.name, vip: !!g.vip, contactIds: ids })
+    groups += 1
+  }
+
+  for (const t of legacyTemplates) templateCreate({ name: t.name, body: t.body })
+  if (legacySettings) settingsSave(legacySettings)
+
+  return { migrated: true, contacts, groups, templates: legacyTemplates.length }
+}
