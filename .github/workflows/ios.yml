@@ -92,6 +92,42 @@ jobs:
           echo "--- binary architectures ---"
           lipo -info Payload/wa-control.app/wa-control
 
+      - name: Build summary
+        run: |
+          set -euo pipefail
+          APP=out/Payload/wa-control.app
+          {
+            echo "## wa-control iOS build"
+            echo ""
+            echo "- ipa: $(du -h out/wa-control-unsigned.ipa | cut -f1) ($(stat -f%z out/wa-control-unsigned.ipa) bytes)"
+            echo "- app: $(du -sh "$APP" | cut -f1)"
+            echo "- bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+            echo "- executable: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+            echo "- version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+            echo "- architectures: $(lipo -info "$APP/wa-control")"
+            echo ""
+            echo "### Frameworks"
+            echo '```'
+            ls "$APP/Frameworks"
+            echo '```'
+            echo "### nodejs-project"
+            echo '```'
+            ls "$APP/nodejs-project"
+            echo '```'
+            echo "### nodejs-project/app"
+            echo '```'
+            ls "$APP/nodejs-project/app"
+            echo '```'
+            echo "### nodejs-project/node_modules (top level)"
+            echo '```'
+            ls "$APP/nodejs-project/node_modules" | head -40
+            echo '```'
+            echo "### NodeMobile architectures"
+            echo '```'
+            lipo -info "$APP/Frameworks/NodeMobile.framework/NodeMobile" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: wa-control-unsigned-ipa
