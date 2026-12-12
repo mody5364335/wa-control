@@ -26,8 +26,14 @@ jobs:
             https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-ios.zip
           mkdir -p ios/vendor
           unzip -q /tmp/nodejs-mobile-ios.zip -d /tmp/nodejs-mobile-ios
+          echo "frameworks in the release:"
           find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print
-          cp -R "$(find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print -quit)" ios/vendor/
+          # The zip ships device and simulator builds; the app needs the device one.
+          DEV_FRAMEWORK=$(find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print | grep -vi simulator | head -1)
+          if [ -z "$DEV_FRAMEWORK" ]; then DEV_FRAMEWORK=$(find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print -quit); fi
+          echo "using: $DEV_FRAMEWORK"
+          cp -R "$DEV_FRAMEWORK" ios/vendor/
+          lipo -info ios/vendor/NodeMobile.framework/NodeMobile || true
           ls -la ios/vendor
 
       # The app code runs inside the bundle: copy it next to the node entry point and install
