@@ -7,6 +7,16 @@ export const DB_PATH = path.join(DATA_DIR, 'wa-control.db')
 
 fs.mkdirSync(DATA_DIR, { recursive: true })
 
+// A restore uploaded in a previous run is applied before the database is opened.
+const INCOMING_DB = `${DB_PATH}.incoming`
+if (fs.existsSync(INCOMING_DB)) {
+  if (fs.existsSync(DB_PATH)) fs.copyFileSync(DB_PATH, `${DB_PATH}.before-restore`)
+  fs.copyFileSync(INCOMING_DB, DB_PATH)
+  fs.rmSync(INCOMING_DB, { force: true })
+  for (const suffix of ['-wal', '-shm']) fs.rmSync(`${DB_PATH}${suffix}`, { force: true })
+  console.log('  Restored the database from the uploaded backup.')
+}
+
 export const db = new DatabaseSync(DB_PATH)
 db.exec('PRAGMA journal_mode = WAL')
 db.exec('PRAGMA foreign_keys = ON')
@@ -606,6 +616,86 @@ export function dashboard() {
     recentContacts,
     recentActivity,
   }
+}
+
+/* ---------------------------------------------------------------- send log */
+
+export function sendLog({ q = '', status = '', campaignId = null, from = '', to = '', page = 1, limit = 100 } = {}) {
+  const where = []
+  const params = []
+  if (q) {
+    where.push('(r.name LIKE ? OR r.phone LIKE ? OR c.name LIKE ?)')
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`)
+  }
+  if (status) {
+    where.push('r.status = ?')
+    params.push(status)
+  }
+  if (campaignId) {
+    where.push('r.campaign_id = ?')
+    params.push(Number(campaignId))
+  }
+  if (from) {
+    where.push('r.updated_at >= ?')
+    params.push(from)
+  }
+  if (to) {
+    where.push('r.updated_at <= ?')
+    params.push(to)
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const size = Math.min(Math.max(Number(limit) || 100, 1), 2000)
+  const offset = (Math.max(Number(page) || 1, 1) - 1) * size
+
+  const total = db
+    .prepare(`SELECT COUNT(*) AS n FROM campaign_recipients r LEFT JOIN campaigns c ON c.id = r.campaign_id ${whereSql}`)
+    .get(...params).n
+  const rows = db
+    .prepare(
+      `SELECT r.id, r.campaign_id, c.name AS campaign_name, r.name, r.phone, r.status, r.attempts, r.op_id, r.error, r.rendered, r.sent_at, r.updated_at
+       FROM campaign_recipients r LEFT JOIN campaigns c ON c.id = r.campaign_id
+       ${whereSql} ORDER BY r.updated_at DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, size, offset)
+  return { total, page: Number(page) || 1, limit: size, rows }
+}
+
+export function sendLogAll(filters = {}) {
+  const { total, rows } = sendLog({ ...filters, limit: 2000, page: 1 })
+  return { total, rows }
+}
+
+export function campaignStats() {
+  const n = (sql, ...params) => db.prepare(sql).get(...params).n
+  const total = n('SELECT COUNT(*) AS n FROM campaigns')
+  const completed = n("SELECT COUNT(*) AS n FROM campaigns WHERE status = 'completed'")
+  const running = n("SELECT COUNT(*) AS n FROM campaigns WHERE status = 'running'")
+  const sent = n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'sent'")
+  const failed = n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'failed'")
+  const pending = n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('pending','processing')")
+  const processed = sent + failed
+  return {
+    campaigns: total,
+    completedCampaigns: completed,
+    runningCampaigns: running,
+    messagesSent: sent,
+    messagesFailed: failed,
+    messagesPending: pending,
+    successRate: processed ? Math.round((sent / processed) * 1000) / 10 : null,
+    recentCampaigns: db.prepare('SELECT id, name, status, created_at, started_at, finished_at FROM campaigns ORDER BY created_at DESC LIMIT 5').all(),
+    recentOperations: db
+      .prepare(
+        `SELECT r.id, r.name, r.phone, r.status, r.error, r.updated_at, c.name AS campaign_name
+         FROM campaign_recipients r LEFT JOIN campaigns c ON c.id = r.campaign_id
+         ORDER BY r.updated_at DESC LIMIT 8`,
+      )
+      .all(),
+  }
+}
+
+export function backupTo(filePath) {
+  db.exec(`VACUUM INTO '${String(filePath).replace(/'/g, "''")}'`)
+  return filePath
 }
 
 /* -------------------------------------------------------------- migration */
