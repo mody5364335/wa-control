@@ -38,6 +38,7 @@ import {
   jidFor,
 } from './db.js'
 import { previewSheet, buildContacts } from './import.js'
+import * as camp from './campaigns.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 3000)
@@ -443,6 +444,69 @@ app.post('/api/send', wrap(async (req, res) => {
 app.post('/api/send/stop', (req, res) => res.json({ stopping: sender.stop() }))
 app.get('/api/send', (req, res) => res.json(sender.summary()))
 
+/* --------------------------------------------------------------- campaigns */
+
+app.get('/api/campaigns', (req, res) => {
+  res.json({ campaigns: camp.campaignsList(), running: camp.activeCampaignIds() })
+})
+
+app.post('/api/campaigns', (req, res) => {
+  const { name, message = '', templateId = null, target = {}, batchSize, batchPauseSec, delayMin, delayMax, scheduledAt = null, saveDraft = false } = req.body || {}
+  if (!String(message).trim()) return res.status(400).json({ error: 'اكتب رسالة الحملة.' })
+  const recipients = resolveTarget(target).map((r) => r.id)
+  const s = settingsGet()
+  const campaign = camp.campaignCreate({
+    name,
+    message,
+    templateId,
+    recipients,
+    batchSize: batchSize ?? s.batchSize,
+    batchPauseSec: batchPauseSec ?? s.batchPauseSec,
+    delayMin: delayMin ?? s.delayMin,
+    delayMax: delayMax ?? s.delayMax,
+    scheduledAt,
+    status: scheduledAt ? 'scheduled' : 'draft',
+  })
+  if (!saveDraft && !scheduledAt) {
+    camp.runCampaign(campaign.id).catch((err) => console.error('campaign start failed:', err?.message || err))
+  }
+  res.json({ campaign: camp.campaignGet(campaign.id) })
+})
+
+app.get('/api/campaigns/:id', (req, res) => {
+  const campaign = camp.campaignGet(Number(req.params.id))
+  if (!campaign) return res.status(404).json({ error: 'الحملة مش موجودة.' })
+  res.json({ campaign, recipients: camp.campaignRecipients(Number(req.params.id), { status: req.query.status || '', q: req.query.q || '' }) })
+})
+
+app.patch('/api/campaigns/:id', (req, res) => {
+  const campaign = camp.campaignUpdate(Number(req.params.id), req.body || {})
+  if (!campaign) return res.status(404).json({ error: 'الحملة مش موجودة.' })
+  res.json({ campaign })
+})
+
+app.delete('/api/campaigns/:id', (req, res) => {
+  const id = Number(req.params.id)
+  if (camp.isRunning(id)) return res.status(409).json({ error: 'الحملة شغالة، أوقفها الأول.' })
+  res.json({ deleted: camp.campaignDelete(id) })
+})
+
+app.post('/api/campaigns/:id/recipients', (req, res) => {
+  const added = camp.addRecipients(Number(req.params.id), (req.body?.ids || []).map(Number))
+  res.json({ added, campaign: camp.campaignGet(Number(req.params.id)) })
+})
+
+app.post('/api/campaigns/:id/start', wrap(async (req, res) => {
+  const id = Number(req.params.id)
+  const dryRun = !!req.body?.dryRun
+  const result = await camp.runCampaign(id, { dryRun })
+  res.json(result)
+}))
+
+app.post('/api/campaigns/:id/pause', (req, res) => res.json({ campaign: camp.pauseCampaign(Number(req.params.id)) }))
+app.post('/api/campaigns/:id/stop', (req, res) => res.json({ campaign: camp.stopCampaign(Number(req.params.id)) }))
+app.post('/api/campaigns/:id/retry', (req, res) => res.json({ ...camp.retryFailed(Number(req.params.id)), campaign: camp.campaignGet(Number(req.params.id)) }))
+
 /* -------------------------------------------------------------------- SSE */
 
 app.get('/api/events', (req, res) => {
@@ -468,6 +532,10 @@ app.use((err, req, res, next) => {
   if (status >= 500) console.error(err)
   res.status(status).json({ error: String(err.message || err) })
 })
+
+const recovered = camp.recoverInterrupted()
+if (recovered.interrupted) console.log(`  ${recovered.interrupted} interrupted sends marked failed (never re-sent automatically).`)
+camp.startScheduler()
 
 app.listen(PORT, () => {
   console.log(`\n  WA Control:  http://localhost:${PORT}`)
