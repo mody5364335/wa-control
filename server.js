@@ -8,17 +8,33 @@ import * as wa from './whatsapp.js'
 import * as sender from './broadcast.js'
 import {
   DATA_DIR,
-  ensureDataDir,
-  groups,
-  templates,
-  settings,
-  searchContacts,
-  resolveRecipients,
-  allContacts,
-  upsertImportedContacts,
-  removeContact,
-  getContact,
-} from './store.js'
+  db,
+  contactsList,
+  contactGet,
+  contactCreate,
+  contactUpdate,
+  contactDelete,
+  duplicates,
+  importContacts,
+  tagsAll,
+  groupsAll,
+  groupGet,
+  groupCreate,
+  groupUpdate,
+  groupDelete,
+  groupAddMembers,
+  groupRemoveMembers,
+  templatesAll,
+  templateCreate,
+  templateUpdate,
+  templateDelete,
+  settingsGet,
+  settingsSave,
+  dashboard,
+  migrateLegacyJson,
+  logActivity,
+  jidFor,
+} from './db.js'
 import { previewSheet, buildContacts } from './import.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -27,7 +43,9 @@ const PASSWORD = String(process.env.APP_PASSWORD || '')
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_SHEET_BYTES = 12 * 1024 * 1024
 
-ensureDataDir()
+fs.mkdirSync(DATA_DIR, { recursive: true })
+const migration = migrateLegacyJson()
+if (migration.migrated) console.log(`  Migrated old JSON data: ${migration.contacts} contacts, ${migration.groups} groups.`)
 
 const app = express()
 app.use(express.json({ limit: '20mb' }))
@@ -46,10 +64,7 @@ function authSecret() {
 }
 
 const SECRET = authSecret()
-
-function cookieValue() {
-  return crypto.createHmac('sha256', SECRET).update('wa-control').digest('hex')
-}
+const cookieValue = () => crypto.createHmac('sha256', SECRET).update('wa-control').digest('hex')
 
 function parseCookies(header = '') {
   return Object.fromEntries(
@@ -85,7 +100,6 @@ app.post('/logout', (req, res) => {
   res.redirect('/login')
 })
 
-// Everything below needs the password when one is configured.
 app.use((req, res, next) => {
   if (!PASSWORD) return next()
   const cookies = parseCookies(req.headers.cookie)
@@ -136,39 +150,82 @@ function dataUrlToBuffer(dataUrl, maxBytes = MAX_IMAGE_BYTES) {
   return buffer
 }
 
+/** Recipients for a target. Contacts marked Do Not Contact are always excluded. */
 function resolveTarget(target = {}) {
   const type = target.type || 'selected'
-  let jids = []
-  if (type === 'all') jids = allContacts().map((c) => c.jid)
-  else if (type === 'vip') {
-    const vipGroups = groups.all().filter((g) => g.vip)
-    jids = vipGroups.flatMap((g) => g.ids || [])
+  let rows = []
+
+  if (type === 'all') {
+    rows = db.prepare('SELECT * FROM contacts WHERE dnc = 0').all()
+  } else if (type === 'vip') {
+    rows = db
+      .prepare(
+        `SELECT DISTINCT c.* FROM contacts c
+         JOIN group_members gm ON gm.contact_id = c.id
+         JOIN groups g ON g.id = gm.group_id
+         WHERE g.vip = 1 AND c.dnc = 0`,
+      )
+      .all()
   } else if (type === 'group') {
-    const group = groups.get(target.groupId)
-    if (!group) throw Object.assign(new Error('المجموعة دي مش موجودة.'), { statusCode: 404 })
-    jids = group.ids || []
+    rows = db
+      .prepare(
+        `SELECT c.* FROM contacts c JOIN group_members gm ON gm.contact_id = c.id
+         WHERE gm.group_id = ? AND c.dnc = 0`,
+      )
+      .all(Number(target.groupId))
+  } else if (type === 'tag') {
+    rows = db
+      .prepare(
+        `SELECT c.* FROM contacts c JOIN contact_tags ct ON ct.contact_id = c.id
+         WHERE ct.tag_id = ? AND c.dnc = 0`,
+      )
+      .all(Number(target.tagId))
   } else {
-    jids = Array.isArray(target.ids) ? target.ids : []
+    const ids = (Array.isArray(target.ids) ? target.ids : []).map(Number).filter(Boolean)
+    if (ids.length) {
+      rows = db
+        .prepare(`SELECT * FROM contacts WHERE id IN (${ids.map(() => '?').join(',')}) AND dnc = 0`)
+        .all(...ids)
+    }
   }
-  const cap = Math.min(Number(target.limit) || settings.get().maxPerRun, 1000)
-  return resolveRecipients(jids).slice(0, cap)
+
+  const cap = Math.min(Number(target.limit) || settingsGet().maxPerRun, 1000)
+  return rows.slice(0, cap).map((c) => ({
+    id: c.id,
+    jid: jidFor(c.phone),
+    number: c.phone,
+    name: c.name || c.phone,
+    fields: (() => {
+      try {
+        return c.fields ? JSON.parse(c.fields) : {}
+      } catch {
+        return {}
+      }
+    })(),
+  }))
 }
 
 /* ------------------------------------------------------------------ state */
 
 app.get('/api/state', (req, res) => {
+  const counts = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM contacts) AS contacts, (SELECT COUNT(*) FROM groups) AS groups,
+              (SELECT COUNT(*) FROM templates) AS templates`,
+    )
+    .get()
   res.json({
     ...wa.snapshot(),
     hasSession: wa.hasSession(),
-    settings: settings.get(),
+    settings: settingsGet(),
     protected: !!PASSWORD,
-    counts: {
-      contacts: allContacts().length,
-      groups: groups.all().length,
-      templates: templates.all().length,
-    },
+    counts,
     send: sender.summary(),
   })
+})
+
+app.get('/api/dashboard', (req, res) => {
+  res.json({ ...dashboard(), send: sender.summary() })
 })
 
 app.post('/api/connect', wrap(async (req, res) => res.json(await wa.connect())))
@@ -176,9 +233,7 @@ app.post('/api/logout', wrap(async (req, res) => {
   await wa.logout()
   res.json(wa.snapshot())
 }))
-app.post('/api/pairing-code', wrap(async (req, res) => {
-  res.json({ code: await wa.requestPairingCode(req.body?.phone) })
-}))
+app.post('/api/pairing-code', wrap(async (req, res) => res.json({ code: await wa.requestPairingCode(req.body?.phone) })))
 
 app.get('/api/profile', wrap(async (req, res) => res.json(await wa.getProfile())))
 app.post('/api/profile/name', wrap(async (req, res) => res.json(await wa.setProfileName(req.body?.name))))
@@ -186,34 +241,61 @@ app.post('/api/profile/about', wrap(async (req, res) => res.json(await wa.setPro
 app.post('/api/profile/photo', wrap(async (req, res) => res.json(await wa.setProfilePhoto(dataUrlToBuffer(req.body?.image)))))
 app.delete('/api/profile/photo', wrap(async (req, res) => res.json(await wa.removeProfilePhoto())))
 app.post('/api/status', wrap(async (req, res) => {
-  const { text = '', image = null, audience = {} } = req.body || {}
-  const audienceJids = audience.type === 'all' ? null : resolveTarget(audience).map((r) => r.jid)
-  res.json({ ok: true, ...(await wa.postStatus({ text, image: dataUrlToBuffer(image), audienceJids })) })
+  const { text = '', image = null } = req.body || {}
+  res.json({ ok: true, ...(await wa.postStatus({ text, image: dataUrlToBuffer(image) })) })
 }))
 
 /* --------------------------------------------------------------- contacts */
 
 app.get('/api/contacts', (req, res) => {
-  res.json({
-    contacts: searchContacts({ q: req.query.q || '', includeGroups: req.query.groups === '1' }),
-    total: allContacts().length,
-  })
+  res.json(
+    contactsList({
+      q: req.query.q || '',
+      sort: req.query.sort || 'newest',
+      groupId: req.query.group ? Number(req.query.group) : null,
+      tagId: req.query.tag ? Number(req.query.tag) : null,
+      consent: req.query.consent === '1' ? true : req.query.consent === '0' ? false : null,
+      dnc: req.query.dnc === '1' ? true : req.query.dnc === '0' ? false : null,
+      page: Number(req.query.page) || 1,
+      limit: Number(req.query.limit) || 50,
+    }),
+  )
 })
 
-app.delete('/api/contacts/:jid', (req, res) => {
-  res.json({ deleted: removeContact(decodeURIComponent(req.params.jid)) })
+app.post('/api/contacts', wrap(async (req, res) => res.json({ contact: contactCreate(req.body || {}) })))
+app.get('/api/contacts/:id', (req, res) => {
+  const contact = contactGet(Number(req.params.id))
+  if (!contact) return res.status(404).json({ error: 'جهة الاتصال مش موجودة.' })
+  res.json({ contact })
+})
+app.patch('/api/contacts/:id', wrap(async (req, res) => res.json({ contact: contactUpdate(Number(req.params.id), req.body || {}) })))
+app.delete('/api/contacts/:id', (req, res) => {
+  const deleted = contactDelete(Number(req.params.id))
+  res.json({ deleted })
 })
 
-app.post('/api/contacts/verify', wrap(async (req, res) => {
-  const jids = Array.isArray(req.body?.ids) ? req.body.ids : []
-  const result = await wa.verifyNumbers(jids)
-  const onWhatsApp = new Set(result.onWhatsApp)
-  res.json({
-    checked: result.checked,
-    onWhatsApp: result.onWhatsApp,
-    missing: jids.filter((jid) => !onWhatsApp.has(String(jid).split('@')[0])).map((jid) => getContact(jid)?.name || jid),
+app.get('/api/duplicates', (req, res) => res.json({ groups: duplicates() }))
+
+app.post('/api/contacts/:id/merge', wrap(async (req, res) => {
+  const keep = Number(req.params.id)
+  const drop = Number(req.body?.dropId)
+  if (!drop || drop === keep) throw Object.assign(new Error('اختار جهة الاتصال المكررة.'), { statusCode: 400 })
+  const target = contactGet(keep)
+  const source = contactGet(drop)
+  if (!target || !source) throw Object.assign(new Error('جهة الاتصال مش موجودة.'), { statusCode: 404 })
+  contactUpdate(keep, {
+    name: target.name || source.name,
+    altPhone: target.altPhone || source.phone,
+    notes: target.notes || source.notes,
+    tags: [...new Set([...(target.tags || []).map((t) => t.name), ...(source.tags || []).map((t) => t.name)])],
   })
+  db.prepare('UPDATE OR IGNORE group_members SET contact_id = ? WHERE contact_id = ?').run(keep, drop)
+  contactDelete(drop)
+  logActivity('contact.merge', `${keep} <- ${drop}`)
+  res.json({ contact: contactGet(keep) })
 }))
+
+app.get('/api/tags', (req, res) => res.json({ tags: tagsAll() }))
 
 /* ----------------------------------------------------------------- import */
 
@@ -227,90 +309,82 @@ app.post('/api/import/preview', wrap(async (req, res) => {
 }))
 
 app.post('/api/import', wrap(async (req, res) => {
-  const { file, filename = '', nameColumn, phoneColumn, groupName, vip = false } = req.body || {}
+  const { file, filename = '', nameColumn, phoneColumn, groupName, vip = false, updateExisting = false } = req.body || {}
   const buffer = dataUrlToBuffer(file, MAX_SHEET_BYTES)
   const preview = await previewSheet(buffer, { filename })
   const { contacts, skipped } = buildContacts(preview, { nameColumn, phoneColumn })
-  if (!contacts.length) throw Object.assign(new Error('مفيش أرقام صالحة في العمود ده.'), { statusCode: 400 })
-  const { added, updated } = upsertImportedContacts(contacts)
+  const report = importContacts(contacts, { updateExisting, sourceDetail: filename })
   let group = null
   if (groupName && String(groupName).trim()) {
-    group = groups.create({ name: String(groupName).trim(), ids: contacts.map((c) => c.jid), vip: !!vip })
+    const ids = db
+      .prepare(`SELECT id FROM contacts WHERE phone IN (${contacts.map(() => '?').join(',') || "''"})`)
+      .all(...contacts.map((c) => c.phone))
+      .map((r) => r.id)
+    group = groupCreate({ name: String(groupName).trim(), vip: !!vip, contactIds: ids })
   }
-  res.json({ added, updated, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
+  logActivity('import', `${filename}: ${report.added} added`)
+  res.json({ ...report, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
 }))
 
 /* ----------------------------------------------------------------- groups */
 
-app.get('/api/groups', (req, res) => res.json({ groups: groups.all() }))
-
+app.get('/api/groups', (req, res) => res.json({ groups: groupsAll() }))
+app.get('/api/groups/:id', (req, res) => {
+  const group = groupGet(Number(req.params.id))
+  if (!group) return res.status(404).json({ error: 'المجموعة مش موجودة.' })
+  res.json({ group })
+})
 app.post('/api/groups', (req, res) => {
   const name = String(req.body?.name || '').trim()
   if (!name) return res.status(400).json({ error: 'اكتب اسم المجموعة.' })
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(Boolean) : []
-  res.json({ group: groups.create({ name, ids, vip: !!req.body?.vip }) })
+  res.json({ group: groupCreate({ name, vip: !!req.body?.vip, contactIds: req.body?.contactIds || [] }) })
 })
-
 app.patch('/api/groups/:id', (req, res) => {
-  const patch = {}
-  if (typeof req.body?.name === 'string') patch.name = req.body.name.trim()
-  if (typeof req.body?.vip === 'boolean') patch.vip = req.body.vip
-  if (Array.isArray(req.body?.ids)) patch.ids = req.body.ids.filter(Boolean)
-  const group = groups.update(req.params.id, patch)
+  const group = groupUpdate(Number(req.params.id), req.body || {})
   if (!group) return res.status(404).json({ error: 'المجموعة مش موجودة.' })
   res.json({ group })
 })
-
+app.delete('/api/groups/:id', (req, res) => res.json({ deleted: groupDelete(Number(req.params.id)) }))
 app.post('/api/groups/:id/members', (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(Boolean) : []
-  const group = groups.addMembers(req.params.id, ids)
-  if (!group) return res.status(404).json({ error: 'المجموعة مش موجودة.' })
-  res.json({ group })
+  const group = groupAddMembers(Number(req.params.id), (req.body?.ids || []).map(Number))
+  res.json({ group: groupGet(Number(req.params.id)) })
 })
-
 app.delete('/api/groups/:id/members', (req, res) => {
-  const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(Boolean) : []
-  const group = groups.removeMembers(req.params.id, ids)
-  if (!group) return res.status(404).json({ error: 'المجموعة مش موجودة.' })
-  res.json({ group })
+  groupRemoveMembers(Number(req.params.id), (req.body?.ids || []).map(Number))
+  res.json({ group: groupGet(Number(req.params.id)) })
 })
-
-app.delete('/api/groups/:id', (req, res) => res.json({ deleted: groups.remove(req.params.id) }))
 
 /* -------------------------------------------------------------- templates */
 
-app.get('/api/templates', (req, res) => res.json({ templates: templates.all() }))
+app.get('/api/templates', (req, res) => res.json({ templates: templatesAll() }))
 app.post('/api/templates', (req, res) => {
   const body = String(req.body?.body || '')
   if (!body.trim()) return res.status(400).json({ error: 'القالب فاضي.' })
-  res.json({ template: templates.create({ name: req.body?.name, body }) })
+  res.json({ template: templateCreate({ name: req.body?.name, body }) })
 })
 app.patch('/api/templates/:id', (req, res) => {
-  const template = templates.update(req.params.id, {
-    ...(typeof req.body?.name === 'string' ? { name: req.body.name } : {}),
-    ...(typeof req.body?.body === 'string' ? { body: req.body.body } : {}),
-  })
+  const template = templateUpdate(Number(req.params.id), req.body || {})
   if (!template) return res.status(404).json({ error: 'القالب مش موجود.' })
   res.json({ template })
 })
-app.delete('/api/templates/:id', (req, res) => res.json({ deleted: templates.remove(req.params.id) }))
+app.delete('/api/templates/:id', (req, res) => res.json({ deleted: templateDelete(Number(req.params.id)) }))
 
 /* --------------------------------------------------------------- settings */
 
-app.get('/api/settings', (req, res) => res.json({ settings: settings.get() }))
-app.post('/api/settings', (req, res) => res.json({ settings: settings.save(req.body || {}) }))
+app.get('/api/settings', (req, res) => res.json({ settings: settingsGet() }))
+app.post('/api/settings', (req, res) => res.json({ settings: settingsSave(req.body || {}) }))
 
-/* ------------------------------------------------------------------ preview */
+/* ---------------------------------------------------------------- preview */
 
 app.post('/api/preview', (req, res) => {
   const { message = '', target = {} } = req.body || {}
   const recipients = resolveTarget(target)
   const sample = recipients.slice(0, 20).map((r) => {
     const { text, missing } = sender.renderMessage(message, r)
-    return { jid: r.jid, name: r.name, number: r.number, text, missing }
+    return { id: r.id, name: r.name, number: r.number, text, missing }
   })
   const missingFields = [...new Set(sample.flatMap((s) => s.missing))]
-  const s = settings.get()
+  const s = settingsGet()
   const batchSize = Math.max(1, Math.min(Number(req.body?.batchSize) || s.batchSize, 100))
   res.json({
     total: recipients.length,
@@ -322,26 +396,14 @@ app.post('/api/preview', (req, res) => {
   })
 })
 
-/* --------------------------------------------------------------------- send */
+/* ------------------------------------------------------------------- send */
 
 app.post('/api/send', wrap(async (req, res) => {
-  const {
-    message = '',
-    image = null,
-    target = {},
-    batchSize,
-    batchPauseSec,
-    delayMin,
-    delayMax,
-    dryRun = false,
-    confirm = false,
-  } = req.body || {}
-
+  const { message = '', image = null, target = {}, batchSize, batchPauseSec, delayMin, delayMax, dryRun = false, confirm = false } = req.body || {}
   if (!dryRun && confirm !== true) {
     throw Object.assign(new Error('الإرسال محتاج تأكيد صريح بعد المعاينة.'), { statusCode: 428 })
   }
-
-  const s = settings.get()
+  const s = settingsGet()
   const recipients = resolveTarget(target)
   res.json(
     await sender.start({
@@ -360,7 +422,7 @@ app.post('/api/send', wrap(async (req, res) => {
 app.post('/api/send/stop', (req, res) => res.json({ stopping: sender.stop() }))
 app.get('/api/send', (req, res) => res.json(sender.summary()))
 
-/* --------------------------------------------------------------------- SSE */
+/* -------------------------------------------------------------------- SSE */
 
 app.get('/api/events', (req, res) => {
   res.writeHead(200, {
@@ -389,6 +451,6 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log(`\n  WA Control:  http://localhost:${PORT}`)
   console.log(PASSWORD ? '  Password protection is ON.' : '  No password set (local use).')
-  console.log('  Open the link and scan the QR from WhatsApp on your phone.\n')
+  console.log(`  Database: ${path.join(DATA_DIR, 'wa-control.db')}\n`)
   wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
 })
