@@ -136,7 +136,7 @@ export function recoverInterrupted() {
   const ts = now()
   const res = db
     .prepare(
-      `UPDATE campaign_recipients SET status = 'failed', error = 'interrupted (process stopped mid-send, not retried)', updated_at = ?
+      `UPDATE campaign_recipients SET status = 'failed', error = 'اتقطع في نص الإرسال — مش هتتبعت تلقائيًا', updated_at = ?
        WHERE status = 'processing'`,
     )
     .run(ts)
