@@ -211,7 +211,7 @@ async function loadDashboard() {
     if (ops.length) {
       $('#activity').innerHTML = ops
         .map(
-          (o) => `<li><span>${escapeHtml(o.name || o.phone)} · ${escapeHtml(o.campaign_name || '')} · ${escapeHtml(o.status)}</span><span class="when">${fmtTime(o.updated_at)}</span></li>`,
+          (o) => `<li><span>${escapeHtml(o.name || o.phone)} · ${escapeHtml(o.campaign_name || '')} · ${escapeHtml(logStatusLabel(o.status))}</span><span class="when">${fmtTime(o.updated_at)}</span></li>`,
         )
         .join('')
     }
@@ -1371,19 +1371,22 @@ const CAMPAIGN_STATUS = {
   cancelled: ['ملغاة', 'pill-off'],
 }
 
+function fillCampaignFilter(campaigns) {
+  const select = $('#log-campaign')
+  if (!select) return
+  const current = select.value
+  select.innerHTML = `<option value="">كل الحملات</option>${campaigns
+    .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
+    .join('')}`
+  if (current) select.value = current
+}
+
 async function loadCampaigns() {
   try {
     const { campaigns } = await api('/api/campaigns')
     state.campaigns = campaigns
     renderCampaigns()
-    const select = $('#log-campaign')
-    if (select) {
-      const current = select.value
-      select.innerHTML = `<option value="">كل الحملات</option>${campaigns
-        .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
-        .join('')}`
-      if (current) select.value = current
-    }
+    fillCampaignFilter(campaigns)
   } catch (err) {
     toast(err.message, 'err')
   }
@@ -1470,8 +1473,8 @@ async function openCampaign(id) {
         <tbody>${recipients
           .map(
             (r) => `<tr><td>${escapeHtml(r.name || '—')}</td><td class="num">+${escapeHtml(r.phone)}</td>
-            <td><span class="pill-tag ${r.status === 'sent' ? 'pill-ok' : r.status === 'failed' ? 'pill-off' : ''}">${escapeHtml(r.status)}</span></td>
-            <td class="muted-cell">${r.attempts}</td><td class="muted-cell">${escapeHtml(r.error || '—')}</td>
+            <td><span class="pill-tag ${(LOG_STATUS[r.status] || ['', ''])[1]}">${escapeHtml(logStatusLabel(r.status))}</span></td>
+            <td class="muted-cell">${r.attempts}</td><td class="muted-cell" title="${escapeHtml(r.error || '')}">${escapeHtml(r.error || '—')}</td>
             <td class="muted-cell">${r.sent_at ? fmtTime(r.sent_at) : '—'}</td></tr>`,
           )
           .join('')}</tbody>
@@ -1527,17 +1530,28 @@ $('#btn-save-campaign').addEventListener('click', () => {
 
 /* --------------------------------------------------------------- send log */
 
+// 'delivered' is here only because the platform may report it; the app never writes it itself.
 const LOG_STATUS = {
-  pending: ['Pending', ''],
-  processing: ['Processing', 'pill-warn'],
-  sent: ['Sent', 'pill-ok'],
-  delivered: ['Delivered', 'pill-ok'],
-  failed: ['Failed', 'pill-off'],
-  skipped: ['Skipped', ''],
-  cancelled: ['Cancelled', 'pill-off'],
+  pending: ['في الانتظار', ''],
+  processing: ['جاري الإرسال', 'pill-warn'],
+  sent: ['اتبعتت', 'pill-ok'],
+  delivered: ['اتسلمت', 'pill-ok'],
+  failed: ['فشلت', 'pill-off'],
+  skipped: ['متخطاة', ''],
+  cancelled: ['اتلغت', 'pill-off'],
 }
 
+const logStatusLabel = (status) => (LOG_STATUS[status] || [status, ''])[0]
+
 async function loadLog() {
+  if ($('#log-campaign') && $('#log-campaign').options.length <= 1) {
+    try {
+      const { campaigns } = await api('/api/campaigns')
+      fillCampaignFilter(campaigns)
+    } catch {
+      /* the filter stays on "كل الحملات" if this fails */
+    }
+  }
   const params = new URLSearchParams({
     q: $('#log-search').value.trim(),
     status: $('#log-status').value,
@@ -1582,7 +1596,7 @@ function renderLog() {
           <td class="muted-cell">${r.attempts}</td>
           <td class="muted-cell">${escapeHtml(r.error || '—')}</td>
           <td class="muted-cell">${fmtTime(r.updated_at)}</td>
-          <td class="muted-cell" style="direction:ltr;font-size:11px">${escapeHtml(r.op_id)}</td>
+          <td class="muted-cell" style="direction:ltr;font-size:11px" title="${escapeHtml(r.op_id)}">${escapeHtml(String(r.op_id || '').slice(-8))}</td>
         </tr>`
       })
       .join('')}</tbody>`
