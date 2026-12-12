@@ -89,6 +89,44 @@ try {
   /* column already there */
 }
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS campaigns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  message TEXT NOT NULL DEFAULT '',
+  template_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'draft',
+  batch_size INTEGER NOT NULL DEFAULT 5,
+  batch_pause_sec INTEGER NOT NULL DEFAULT 60,
+  delay_min INTEGER NOT NULL DEFAULT 8,
+  delay_max INTEGER NOT NULL DEFAULT 20,
+  scheduled_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS campaign_recipients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  op_id TEXT NOT NULL UNIQUE,
+  rendered TEXT,
+  error TEXT,
+  sent_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(campaign_id, contact_id)
+);
+CREATE INDEX IF NOT EXISTS cr_campaign_idx ON campaign_recipients(campaign_id, status);
+`)
+
 /* --------------------------------------------------------------- helpers */
 
 export const jidFor = (phone) => `${phone}@s.whatsapp.net`
@@ -359,6 +397,15 @@ export function importContacts(rows = [], { updateExisting = false, sourceDetail
   }
 
   return { total: rows.length, added, updated, duplicates, invalid }
+}
+
+export function renderFields(contactId) {
+  const row = db.prepare('SELECT fields FROM contacts WHERE id = ?').get(contactId)
+  try {
+    return row?.fields ? JSON.parse(row.fields) : {}
+  } catch {
+    return {}
+  }
 }
 
 /* ---------------------------------------------------------------- groups */
