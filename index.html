@@ -36,6 +36,10 @@
         <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
         الإرسال
       </button>
+      <button class="nav-item" data-view="log">
+        <svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
+        السجل
+      </button>
       <button class="nav-item" data-view="account">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="10" r="2.5"/><path d="M7.5 18c1-2.2 2.6-3.3 4.5-3.3s3.5 1.1 4.5 3.3"/></svg>
         الحساب
@@ -222,6 +226,42 @@
       </div>
     </section>
 
+    <!-- ----------------------------------------------------------- log -->
+    <section class="view" id="view-log">
+      <header class="view-head">
+        <div><h1>سجل الإرسال</h1><p>كل عملية، بحالتها ووقتها وسبب فشلها.</p></div>
+        <div class="head-actions">
+          <button class="btn btn-ghost" id="btn-export-csv">تصدير CSV</button>
+          <button class="btn btn-ghost" id="btn-export-xlsx">تصدير XLSX</button>
+        </div>
+      </header>
+      <div class="card">
+        <div class="filters">
+          <input id="log-search" class="field" placeholder="ابحث بالاسم أو الرقم" />
+          <select id="log-status" class="field slim">
+            <option value="">كل الحالات</option>
+            <option value="pending">Pending</option>
+            <option value="processing">Processing</option>
+            <option value="sent">Sent</option>
+            <option value="delivered">Delivered</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <select id="log-campaign" class="field slim"></select>
+          <input id="log-from" class="field slim" type="date" />
+          <input id="log-to" class="field slim" type="date" />
+        </div>
+        <div class="table-wrap"><table class="table" id="log-table"></table></div>
+        <div class="row row-between">
+          <span class="hint" id="log-info"></span>
+          <div class="row" style="margin:0">
+            <button class="btn btn-ghost" id="log-prev">السابق</button>
+            <button class="btn btn-ghost" id="log-next">التالي</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ------------------------------------------------------- account -->
     <section class="view" id="view-account">
       <header class="view-head">
@@ -260,6 +300,15 @@
             </div>
             <p class="hint" id="profile-status"></p>
           </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>النسخ الاحتياطي</h2><span class="hint">قاعدة البيانات بس — الجلسة مش بتتصدّر.</span></div>
+        <div class="row">
+          <button class="btn btn-quiet" id="btn-backup">تنزيل نسخة احتياطية</button>
+          <label class="btn btn-quiet file-btn">استعادة نسخة<input type="file" id="restore-file" accept=".db" hidden /></label>
+          <span class="hint" id="backup-status"></span>
         </div>
       </div>
 
