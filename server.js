@@ -33,12 +33,17 @@ import {
   settingsGet,
   settingsSave,
   dashboard,
+  campaignStats,
+  sendLog,
+  sendLogAll,
+  backupTo,
   migrateLegacyJson,
   logActivity,
   jidFor,
 } from './db.js'
 import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
+import ExcelJS from 'exceljs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT || 3000)
@@ -47,6 +52,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_SHEET_BYTES = 12 * 1024 * 1024
 
 fs.mkdirSync(DATA_DIR, { recursive: true })
+
 const migration = migrateLegacyJson()
 if (migration.migrated) console.log(`  Migrated old JSON data: ${migration.contacts} contacts, ${migration.groups} groups.`)
 
@@ -228,7 +234,7 @@ app.get('/api/state', (req, res) => {
 })
 
 app.get('/api/dashboard', (req, res) => {
-  res.json({ ...dashboard(), send: sender.summary() })
+  res.json({ ...dashboard(), campaigns: campaignStats(), send: sender.summary() })
 })
 
 app.post('/api/connect', wrap(async (req, res) => res.json(await wa.connect())))
@@ -506,6 +512,78 @@ app.post('/api/campaigns/:id/start', wrap(async (req, res) => {
 app.post('/api/campaigns/:id/pause', (req, res) => res.json({ campaign: camp.pauseCampaign(Number(req.params.id)) }))
 app.post('/api/campaigns/:id/stop', (req, res) => res.json({ campaign: camp.stopCampaign(Number(req.params.id)) }))
 app.post('/api/campaigns/:id/retry', (req, res) => res.json({ ...camp.retryFailed(Number(req.params.id)), campaign: camp.campaignGet(Number(req.params.id)) }))
+
+/* ---------------------------------------------------------------- send log */
+
+app.get('/api/log', (req, res) => {
+  res.json(
+    sendLog({
+      q: req.query.q || '',
+      status: req.query.status || '',
+      campaignId: req.query.campaign ? Number(req.query.campaign) : null,
+      from: req.query.from || '',
+      to: req.query.to || '',
+      page: Number(req.query.page) || 1,
+      limit: Number(req.query.limit) || 100,
+    }),
+  )
+})
+
+app.get('/api/log/export', wrap(async (req, res) => {
+  const format = String(req.query.format || 'csv').toLowerCase()
+  const { rows } = sendLogAll({
+    q: req.query.q || '',
+    status: req.query.status || '',
+    campaignId: req.query.campaign ? Number(req.query.campaign) : null,
+    from: req.query.from || '',
+    to: req.query.to || '',
+  })
+  const header = ['المستلم', 'الرقم', 'الحملة', 'الحالة', 'المحاولات', 'السبب', 'معرف العملية', 'وقت آخر تحديث', 'وقت الإرسال', 'النص المرسل']
+  const body = rows.map((r) => [r.name, r.phone, r.campaign_name || '', r.status, r.attempts, r.error || '', r.op_id, r.updated_at, r.sent_at || '', r.rendered || ''])
+
+  if (format === 'xlsx') {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('send-log')
+    ws.addRow(header)
+    body.forEach((row) => ws.addRow(row))
+    ws.getRow(1).font = { bold: true }
+    ws.columns.forEach((col) => {
+      col.width = 22
+    })
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.set('Content-Disposition', `attachment; filename="send-log-${Date.now()}.xlsx"`)
+    await wb.xlsx.write(res)
+    return res.end()
+  }
+
+  const csv = [header, ...body]
+    .map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+    .join('\r\n')
+  res.set('Content-Type', 'text/csv; charset=utf-8')
+  res.set('Content-Disposition', `attachment; filename="send-log-${Date.now()}.csv"`)
+  res.send(`\ufeff${csv}`)
+}))
+
+/* ------------------------------------------------------------ backup */
+
+app.get('/api/backup', wrap(async (req, res) => {
+  const file = path.join(DATA_DIR, `backup-${Date.now()}.db`)
+  backupTo(file)
+  res.download(file, path.basename(file), () => {
+    fs.unlink(file, () => {})
+  })
+}))
+
+app.post('/api/restore', wrap(async (req, res) => {
+  const buffer = dataUrlToBuffer(req.body?.file, 200 * 1024 * 1024)
+  if (!buffer) throw Object.assign(new Error('ارفع ملف النسخة الاحتياطية.'), { statusCode: 400 })
+  if (buffer.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
+    throw Object.assign(new Error('الملف مش قاعدة بيانات SQLite.'), { statusCode: 400 })
+  }
+  const incoming = path.join(DATA_DIR, 'wa-control.db.incoming')
+  fs.writeFileSync(incoming, buffer)
+  res.json({ ok: true, restartRequired: true, message: 'النسخة اتحفظت. اقفل الأداة وشغّلها تاني عشان تتفعّل.' })
+}))
 
 /* -------------------------------------------------------------------- SSE */
 
