@@ -24,6 +24,8 @@ import {
   groupDelete,
   groupAddMembers,
   groupRemoveMembers,
+  tagGroupMembers,
+  moveMembers,
   templatesAll,
   templateCreate,
   templateUpdate,
@@ -316,14 +318,17 @@ app.post('/api/import', wrap(async (req, res) => {
   const report = importContacts(contacts, { updateExisting, sourceDetail: filename })
   let group = null
   if (groupName && String(groupName).trim()) {
-    const ids = db
-      .prepare(`SELECT id FROM contacts WHERE phone IN (${contacts.map(() => '?').join(',') || "''"})`)
-      .all(...contacts.map((c) => c.phone))
-      .map((r) => r.id)
+    const numbers = contacts.map((c) => c.number)
+    const ids = numbers.length
+      ? db
+          .prepare(`SELECT id FROM contacts WHERE phone IN (${numbers.map(() => '?').join(',')})`)
+          .all(...numbers)
+          .map((r) => r.id)
+      : []
     group = groupCreate({ name: String(groupName).trim(), vip: !!vip, contactIds: ids })
   }
   logActivity('import', `${filename}: ${report.added} added`)
-  res.json({ ...report, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
+  res.json({ ...report, invalid: report.invalid + skipped.length, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
 }))
 
 /* ----------------------------------------------------------------- groups */
@@ -344,6 +349,21 @@ app.patch('/api/groups/:id', (req, res) => {
   if (!group) return res.status(404).json({ error: 'المجموعة مش موجودة.' })
   res.json({ group })
 })
+app.post('/api/groups/:id/tag', (req, res) => {
+  const tag = String(req.body?.tag || '').trim()
+  if (!tag) return res.status(400).json({ error: 'اكتب الوسم.' })
+  const tagged = tagGroupMembers(Number(req.params.id), tag)
+  res.json({ tagged })
+})
+
+app.post('/api/groups/:id/move', (req, res) => {
+  const toGroupId = Number(req.body?.toGroupId)
+  if (!toGroupId) return res.status(400).json({ error: 'اختار المجموعة اللي هتنقل لها.' })
+  const ids = (req.body?.contactIds || []).map(Number).filter(Boolean)
+  if (!ids.length) return res.status(400).json({ error: 'اختار أعضاء.' })
+  res.json(moveMembers(Number(req.params.id), toGroupId, ids))
+})
+
 app.delete('/api/groups/:id', (req, res) => res.json({ deleted: groupDelete(Number(req.params.id)) }))
 app.post('/api/groups/:id/members', (req, res) => {
   const group = groupAddMembers(Number(req.params.id), (req.body?.ids || []).map(Number))
