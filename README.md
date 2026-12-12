@@ -22,6 +22,12 @@
 3. ماتبعتش نفس النص بالحرف لمئات الناس في وقت قصير. واتساب بيعتبر ده سبام.
 4. لو رقم اتحظر مرة، احتمال كبير يتحظر تاني. الأداة مابتضمنش حاجة.
 
+### لو هتستخدمها في رسايل عملاء (مطعم أو غيره)
+
+- واتساب بتشترط إن اللي بتبعتله يكون **موافق** يستقبل رسايلك، وإنه يقدر **يوقفها** في أي وقت. ابعت بس لناس طلبت منك أو اتعاملت معاك، وسيب لهم دايماً طريقة يقولوا "مش عايز".
+- **ماتستخدمش رقم الطلبات الأساسي (01068189818) في أي رسايل جماعية أو أوتوماتيكية.** الرقم ده بيستقبل طلبات العملاء، وأي حظر عليه بيوقف شغل المطعم. خصص رقم منفصل للتواصل التسويقي.
+- رسايل متكررة لناس ماموافقينش بتتحسب سبام، والحظر ساعتها مش احتمال بعيد.
+
 الأداة مابتشتريش ولا بتضيف حاجة لواتساب. هي بتستخدم حسابك زي ما هو.
 
 ---
@@ -115,6 +121,8 @@ MIT — استخدمها على مسؤوليتك، مع مراعاة شروط و
 A local Node.js panel that links your own WhatsApp account through WhatsApp Web and gives you one page to manage it: profile photo, name, about text, status updates, and broadcast messages to all contacts, a hand-picked set, or saved lists.
 
 **This is not an official WhatsApp API.** WhatsApp has no public API for profile, name or status control, so this drives WhatsApp Web directly (via Baileys). That is against WhatsApp's Terms of Service and can get a number banned. Test on a secondary number, start with a small number of messages, and keep a delay between sends.
+
+**Business messaging:** WhatsApp requires that people you message have opted in to hear from you and can opt out at any time. Message only people who asked for it or already deal with you, and always leave them a way to say stop. Do not run automated or bulk messages from your main ordering line: use a separate number for outreach, so a ban cannot take down order-taking.
 
 ```bash
 npm install
