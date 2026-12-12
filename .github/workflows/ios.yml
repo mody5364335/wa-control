@@ -1,0 +1,79 @@
+name: iOS unsigned ipa
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Node.js runtime for iOS (Node 18.20.4 — the newest nodejs-mobile release).
+      - name: Fetch nodejs-mobile iOS framework
+        run: |
+          set -euo pipefail
+          curl -L -o /tmp/nodejs-mobile-ios.zip \
+            https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-ios.zip
+          mkdir -p ios/vendor
+          unzip -q /tmp/nodejs-mobile-ios.zip -d /tmp/nodejs-mobile-ios
+          find /tmp/nodejs-mobile-ios -maxdepth 3 -name 'NodeMobile.framework' -print
+          cp -R "$(find /tmp/nodejs-mobile-ios -maxdepth 3 -name 'NodeMobile.framework' -print -quit)" ios/vendor/
+          ls -la ios/vendor
+
+      # The app code runs inside the bundle: copy it next to the node entry point and install
+      # its runtime dependencies there.
+      - name: Prepare bundled node project
+        run: |
+          set -euo pipefail
+          mkdir -p ios/nodejs-project/app
+          cp server.js db.js sqlite-driver.js whatsapp.js broadcast.js campaigns.js import.js index.html styles.css ios/nodejs-project/app/
+          cp package.json package-lock.json ios/nodejs-project/
+          cd ios/nodejs-project
+          npm ci --omit=dev --no-audit --no-fund
+
+      - name: XcodeGen
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          set -euo pipefail
+          cd ios
+          xcodebuild \
+            -project wa-control.xcodeproj \
+            -scheme wa-control \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            build | tail -40
+
+      - name: Package ipa
+        run: |
+          set -euo pipefail
+          APP=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)
+          echo "app: $APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out
+          zip -qry wa-control-unsigned.ipa Payload
+          ls -la
+          du -h wa-control-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wa-control-unsigned-ipa
+          path: out/wa-control-unsigned.ipa
+          if-no-files-found: error
