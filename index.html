@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WA Control — لوحة تحكم واتساب</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">WA</span>
+      <span>Control</span>
+    </div>
+    <div class="conn">
+      <span id="me-label" class="me"></span>
+      <span id="status-pill" class="pill pill-idle">غير متصل</span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="connect">الاتصال</button>
+    <button class="tab" data-tab="profile">البروفايل</button>
+    <button class="tab" data-tab="status">الستوري</button>
+    <button class="tab" data-tab="broadcast">الرسائل</button>
+    <button class="tab" data-tab="contacts">جهات الاتصال</button>
+  </nav>
+
+  <main>
+    <!-- ------------------------------------------------------- connect -->
+    <section class="panel active" id="tab-connect">
+      <div class="warn">
+        <strong>قبل ما تبدأ:</strong>
+        واتساب ماعندهاش API رسمي للبروفايل والاسم والستوري. الأداة دي بتشغّل واتساب ويب نفسه من جهازك،
+        وده ضد شروط واتساب وممكن يعرّض الرقم للحظر. جرّبها على رقم ثانوي مش رقمك الأساسي،
+        وابعت لعدد صغير في الأول.
+      </div>
+
+      <div class="card qr-card">
+        <h2>ربط الحساب</h2>
+        <p class="muted">افتح واتساب على الموبايل ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز، وبعدين امسح الكود.</p>
+        <div class="qr-box">
+          <img id="qr-image" alt="QR" hidden />
+          <div id="qr-placeholder" class="qr-placeholder">لسه مفيش كود</div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" id="btn-connect">تحديث / اتصال</button>
+          <button class="btn btn-danger-ghost" id="btn-logout">خروج من الجهاز</button>
+        </div>
+        <details class="pairing">
+          <summary>أو اربط برقم وكود (بدون QR)</summary>
+          <div class="row">
+            <input id="pairing-phone" class="input" placeholder="201012345678" inputmode="numeric" />
+            <button class="btn" id="btn-pairing">اطلب كود</button>
+          </div>
+          <div id="pairing-result" class="pairing-code" hidden></div>
+          <p class="muted small">اكتب الرقم بكود الدولة بدون +. الكود بيتكتب في واتساب: الأجهزة المرتبطة ← ربط برقم الهاتف.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------- profile -->
+    <section class="panel" id="tab-profile">
+      <div class="card">
+        <div class="profile-head">
+          <div class="avatar-wrap">
+            <img id="avatar" class="avatar" alt="" hidden />
+            <div id="avatar-empty" class="avatar avatar-empty">?</div>
+          </div>
+          <div class="profile-meta">
+            <h2 id="profile-name-title">البروفايل</h2>
+            <p class="muted" id="profile-number"></p>
+            <div class="row">
+              <label class="btn file-btn">
+                تغيير الصورة
+                <input type="file" id="photo-input" accept="image/*" hidden />
+              </label>
+              <button class="btn btn-danger-ghost" id="btn-remove-photo">حذف الصورة</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>الاسم</h3>
+        <div class="row">
+          <input id="name-input" class="input" maxlength="25" placeholder="اسم البروفايل" />
+          <button class="btn btn-primary" id="btn-save-name">حفظ</button>
+        </div>
+        <p class="muted small">من 1 لـ 25 حرف. التغيير بيظهر لجهات اتصالك.</p>
+
+        <h3>النبذة (About)</h3>
+        <div class="row">
+          <input id="about-input" class="input" maxlength="139" placeholder="الحالة النصية" />
+          <button class="btn btn-primary" id="btn-save-about">حفظ</button>
+        </div>
+        <p class="muted small"><span id="about-count">0</span>/139</p>
+      </div>
+    </section>
+
+    <!-- -------------------------------------------------------- status -->
+    <section class="panel" id="tab-status">
+      <div class="card">
+        <h2>نشر ستوري</h2>
+        <p class="muted">ستوري نص أو صورة. اختر مين يشوفها.</p>
+        <textarea id="status-text" class="input textarea" rows="3" placeholder="اكتب نص الستوري..."></textarea>
+        <div class="row">
+          <label class="btn file-btn">
+            صورة (اختياري)
+            <input type="file" id="status-image" accept="image/*" hidden />
+          </label>
+          <span id="status-image-name" class="muted small"></span>
+        </div>
+        <div class="row">
+          <select id="status-audience" class="input">
+            <option value="all">كل جهات الاتصال</option>
+            <option value="list">قائمة محفوظة</option>
+            <option value="selected">المحددين من تبويب جهات الاتصال</option>
+          </select>
+          <select id="status-list" class="input" hidden></select>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" id="btn-post-status">نشر الستوري</button>
+        </div>
+        <p class="muted small" id="status-hint"></p>
+      </div>
+    </section>
+
+    <!-- ----------------------------------------------------- broadcast -->
+    <section class="panel" id="tab-broadcast">
+      <div class="card">
+        <h2>رسالة جماعية</h2>
+        <p class="muted">رسالة واحدة، تتبعت واحدة واحدة بفاصل زمني عشان تقلل خطر الحظر.</p>
+        <textarea id="message-text" class="input textarea" rows="5" placeholder="نص الرسالة..."></textarea>
+        <div class="row">
+          <label class="btn file-btn">
+            صورة مع الرسالة (اختياري)
+            <input type="file" id="message-image" accept="image/*" hidden />
+          </label>
+          <span id="message-image-name" class="muted small"></span>
+        </div>
+
+        <div class="targets">
+          <label class="radio"><input type="radio" name="target" value="selected" checked /> المحددين (<span id="selected-count">0</span>)</label>
+          <label class="radio"><input type="radio" name="target" value="list" /> قائمة محفوظة</label>
+          <label class="radio"><input type="radio" name="target" value="all" /> كل جهات الاتصال</label>
+        </div>
+        <div class="row">
+          <select id="broadcast-list" class="input" hidden></select>
+          <label class="check" id="groups-wrap" hidden><input type="checkbox" id="include-groups" /> شامل الجروبات</label>
+        </div>
+
+        <div class="grid-3">
+          <label>أقل فاصل (ثانية) <input id="delay-min" class="input" type="number" min="1" value="8" /></label>
+          <label>أكبر فاصل (ثانية) <input id="delay-max" class="input" type="number" min="1" value="20" /></label>
+          <label>أقصى عدد <input id="limit" class="input" type="number" min="1" max="1000" value="100" /></label>
+        </div>
+
+        <div class="row">
+          <button class="btn" id="btn-preview">معاينة المستلمين</button>
+          <button class="btn btn-primary" id="btn-send">ابدأ الإرسال</button>
+          <button class="btn btn-danger-ghost" id="btn-stop" disabled>إيقاف</button>
+        </div>
+
+        <div class="progress" id="progress-wrap" hidden>
+          <div class="progress-bar"><div id="progress-fill"></div></div>
+          <p class="muted small" id="progress-label"></p>
+        </div>
+        <ul class="log" id="send-log"></ul>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------ contacts -->
+    <section class="panel" id="tab-contacts">
+      <div class="card">
+        <h2>جهات الاتصال</h2>
+        <div class="row">
+          <input id="contact-search" class="input" placeholder="ابحث بالاسم أو الرقم" />
+          <label class="check"><input type="checkbox" id="show-groups" /> الجروبات</label>
+        </div>
+        <div class="row">
+          <button class="btn" id="btn-select-all">تحديد الكل</button>
+          <button class="btn" id="btn-select-none">إلغاء التحديد</button>
+          <span class="muted small" id="contacts-count"></span>
+        </div>
+        <div class="contact-list" id="contact-list"></div>
+      </div>
+
+      <div class="card">
+        <h3>قوائم محفوظة</h3>
+        <div class="row">
+          <input id="list-name" class="input" placeholder="اسم القائمة (مثال: عملاء الفاتورة)" />
+          <button class="btn btn-primary" id="btn-save-list">حفظ المحددين كقائمة</button>
+        </div>
+        <ul class="lists" id="lists"></ul>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
