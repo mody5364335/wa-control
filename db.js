@@ -1,8 +1,14 @@
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, engine as dbEngine } from './sqlite-driver.js'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isSea } from 'node:sea'
 
-export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'))
+// In a packaged executable the data folder sits next to the program, so it survives restarts
+// and moves with it; running from source keeps ./data as before.
+const PACKAGED_DIR = process.pkg || isSea() ? path.dirname(process.execPath) : null
+export const DATA_DIR = path.resolve(
+  process.env.DATA_DIR || (PACKAGED_DIR ? path.join(PACKAGED_DIR, 'data') : path.join(process.cwd(), 'data')),
+)
 export const DB_PATH = path.join(DATA_DIR, 'wa-control.db')
 
 fs.mkdirSync(DATA_DIR, { recursive: true })
@@ -18,7 +24,15 @@ if (fs.existsSync(INCOMING_DB)) {
 }
 
 export const db = new DatabaseSync(DB_PATH)
-db.exec('PRAGMA journal_mode = WAL')
+export const ENGINE = dbEngine
+// The portable engine loads its WebAssembly build asynchronously; wait for it once here so
+// every caller below can use the database synchronously, exactly like node:sqlite.
+if (db.ready) await db.ready
+try {
+  db.exec('PRAGMA journal_mode = WAL')
+} catch {
+  /* the in-memory engine has no journal modes */
+}
 db.exec('PRAGMA foreign_keys = ON')
 
 const now = () => new Date().toISOString()
@@ -694,6 +708,12 @@ export function campaignStats() {
 }
 
 export function backupTo(filePath) {
+  // The portable engine keeps the database in memory, so a flushed copy is the backup.
+  if (typeof db.flush === 'function') {
+    db.flush()
+    fs.copyFileSync(DB_PATH, filePath)
+    return filePath
+  }
   db.exec(`VACUUM INTO '${String(filePath).replace(/'/g, "''")}'`)
   return filePath
 }
