@@ -62,6 +62,10 @@ jobs:
           test -f main.js
           test -f app/server.js
           test -f node_modules/sql.js/dist/sql-wasm.wasm
+          # The iOS runtime is jitless V8, which has no WebAssembly, so the wasm build of sql.js
+          # cannot load there and the asm.js build is the one that runs. If a future sql.js drops
+          # it, fail here rather than on his phone.
+          test -f node_modules/sql.js/dist/sql-asm-memory-growth.js
           node --input-type=module --check < main.js
           echo "node project ready: $(du -sh . | cut -f1)"
 
@@ -138,6 +142,7 @@ jobs:
           test -f "$APP/nodejs-project/app/server.js" || fail "nodejs-project/app/server.js is not in the bundle"
           test -d "$APP/nodejs-project/node_modules" || fail "nodejs-project/node_modules is not in the bundle"
           test -f "$APP/nodejs-project/node_modules/sql.js/dist/sql-wasm.wasm" || fail "sql.js wasm is not in the bundle"
+          test -f "$APP/nodejs-project/node_modules/sql.js/dist/sql-asm-memory-growth.js" || fail "sql.js asm build is not in the bundle (the iOS runtime has no WebAssembly)"
           test -f "$APP/nodejs-project/package.json" || fail "nodejs-project/package.json is not in the bundle"
 
           # Launch-screen keys: a storyboard name with no storyboard behind it crashes UIKit at launch.
@@ -226,5 +231,5 @@ jobs:
           path: out/wa-control-unsigned.ipa
           if-no-files-found: error
 
-# re-run: 2026-12-13b — launch fix (Info.plist), explicit runpath, ad-hoc signing,
-# build-time checks, fatal-signal logging and an on-screen error page.
+# re-run: 2026-12-13c — no-WebAssembly SQLite (asm.js) and the undici-backed globals dropped,
+# on top of the launch fix, the ad-hoc signing and the build-time checks.
