@@ -11,12 +11,15 @@ targets:
     platform: iOS
     sources:
       - path: App
+      # A folder reference: nodejs-project/ is copied into the app bundle as-is, node_modules
+      # included, so Node finds its entry point and dependencies at the path AppDelegate uses.
       - path: nodejs-project
         type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mody.wa-control
         INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
@@ -24,11 +27,17 @@ targets:
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         OTHER_LDFLAGS: "-ObjC -lc++"
+        # NodeMobile's install name is @rpath/NodeMobile.framework/NodeMobile. XcodeGen does not
+        # set a runpath for app targets, so state it here instead of relying on an Xcode default:
+        # without it dyld cannot find the embedded framework and the app dies before main().
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
         FRAMEWORK_SEARCH_PATHS:
-          - $(inherited)
-          - $(SRCROOT)/vendor
+          - "$(inherited)"
+          - "$(SRCROOT)/vendor"
         HEADER_SEARCH_PATHS:
-          - $(SRCROOT)/vendor/NodeMobile.framework/Headers
+          - "$(SRCROOT)/vendor/NodeMobile.framework/Headers"
     dependencies:
       - framework: vendor/NodeMobile.framework
         embed: true
