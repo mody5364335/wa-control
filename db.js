@@ -158,7 +158,31 @@ CREATE INDEX IF NOT EXISTS cr_campaign_idx ON campaign_recipients(campaign_id, s
 
 /* --------------------------------------------------------------- helpers */
 
-export const jidFor = (phone) => `${phone}@s.whatsapp.net`
+/**
+ * Normalises a phone number to digits with country code. Egyptian local numbers get 20.
+ * The Excel import has always done this; manual entry did not, so a number typed the way people
+ * actually type it (01001234567) was stored verbatim and then addressed as
+ * 01001234567@s.whatsapp.net, which is not a real WhatsApp address: the send "succeeded" and
+ * nothing arrived. One normaliser for every path.
+ */
+export function normalisePhone(raw, defaultCountry = '20') {
+  let digits = String(raw ?? '').replace(/[^\d+]/g, '')
+  if (!digits) return null
+  if (digits.startsWith('+')) digits = digits.slice(1)
+  if (digits.startsWith('00')) digits = digits.slice(2)
+  if (!digits) return null
+  if (digits.length === 11 && digits.startsWith('0')) return defaultCountry + digits.slice(1)
+  if (digits.length === 10 && digits.startsWith('1')) return defaultCountry + digits
+  if (digits.length < 8 || digits.length > 15) return null
+  return digits
+}
+
+/** A number WhatsApp can actually address: digits, international, no leading zero. */
+export function isSendablePhone(phone) {
+  return /^[1-9]\d{7,14}$/.test(String(phone || '').replace(/\D/g, ''))
+}
+
+export const jidFor = (phone) => `${String(phone || '').replace(/\D/g, '')}@s.whatsapp.net`
 export const phoneFromJid = (jid) => String(jid || '').split('@')[0].split(':')[0]
 
 export function logActivity(kind, detail = '') {
@@ -277,8 +301,13 @@ export function contactByPhone(phone) {
 }
 
 export function contactCreate({ name = '', phone, altPhone = '', tags = [], consent = false, consentSource = '', notes = '', source = 'manual', sourceDetail = '', fields = null }) {
-  const clean = String(phone || '').replace(/\D/g, '')
-  if (clean.length < 8) throw Object.assign(new Error('رقم غير صالح.'), { statusCode: 400 })
+  const clean = normalisePhone(phone)
+  if (!clean || !isSendablePhone(clean)) {
+    throw Object.assign(
+      new Error('الرقم مش مظبوط. اكتبه بكود الدولة من غير أصفار في الأول، مثال: 201001234567.'),
+      { statusCode: 400 },
+    )
+  }
   if (contactByPhone(clean)) throw Object.assign(new Error('الرقم ده موجود بالفعل.'), { statusCode: 409 })
   const ts = now()
   const info = db
@@ -311,7 +340,13 @@ export function contactUpdate(id, patch = {}) {
   if (!current) throw Object.assign(new Error('جهة الاتصال مش موجودة.'), { statusCode: 404 })
   const ts = now()
 
-  const phone = patch.phone !== undefined ? String(patch.phone).replace(/\D/g, '') : current.phone
+  const phone = patch.phone !== undefined ? normalisePhone(patch.phone) : current.phone
+  if (patch.phone !== undefined && (!phone || !isSendablePhone(phone))) {
+    throw Object.assign(
+      new Error('الرقم مش مظبوط. اكتبه بكود الدولة من غير أصفار في الأول، مثال: 201001234567.'),
+      { statusCode: 400 },
+    )
+  }
   if (phone !== current.phone) {
     const clash = contactByPhone(phone)
     if (clash && clash.id !== Number(id)) throw Object.assign(new Error('الرقم ده مستخدم في جهة اتصال تانية.'), { statusCode: 409 })
