@@ -9,8 +9,8 @@
   <key>CFBundleDisplayName</key><string>WA Control</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>wa-control</string>
-  <key>CFBundleShortVersionString</key><string>1.0.3</string>
-  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>1.0.4</string>
+  <key>CFBundleVersion</key><string>5</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <!-- No launch storyboard ships with this app. An empty UILaunchStoryboardName makes UIKit
        look up a storyboard named "" and throw NSInvalidArgumentException at launch, so the
