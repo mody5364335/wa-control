@@ -92,7 +92,61 @@ const migration = migrateLegacyJson()
 if (migration.migrated) console.log(`  Migrated old JSON data: ${migration.contacts} contacts, ${migration.groups} groups.`)
 
 const app = express()
+
+// Every request lands in the log file (stdout is redirected into Documents/logs/wa-control.log on
+// iOS). If the phone's log has no line for a tap the user made, the request never reached Node:
+// that is the difference between a page that cannot talk to its server and a server that is gone.
+// Logged when the request arrives, not only when it finishes: a line with "start" and no result
+// means the request reached Node and then died, which is the difference between "the phone never
+// sent it" and "the handler killed the connection".
+app.use((req, res, next) => {
+  const startedAt = Date.now()
+  const label = `${req.method} ${req.originalUrl}`
+  let finished = false
+  console.log(`[req] ${label} start`)
+  res.on('finish', () => {
+    finished = true
+    console.log(`[req] ${label} -> ${res.statusCode} ${Date.now() - startedAt}ms`)
+  })
+  res.on('close', () => {
+    if (!finished) console.error(`[req] ${label} CLOSED without a response after ${Date.now() - startedAt}ms`)
+  })
+  req.on('aborted', () => console.error(`[req] ${label} aborted by the client`))
+  next()
+})
+
+// A handler that never answers is what the phone shows as WebKit's "Load failed". Nothing may hang:
+// after this long the request gets a real JSON error instead of silence. The event stream is the
+// one long-lived response and is exempt.
+const REQUEST_TIMEOUT_MS = Number(process.env.WA_REQUEST_TIMEOUT_MS || 15000)
+app.use((req, res, next) => {
+  if (req.path === '/api/events') return next()
+  const timer = setTimeout(() => {
+    if (res.headersSent) return
+    console.error(`[req] ${req.method} ${req.originalUrl} timed out after ${REQUEST_TIMEOUT_MS}ms`)
+    res.status(504).json({ error: `العملية خدت وقت أطول من ${Math.round(REQUEST_TIMEOUT_MS / 1000)} ثانية. جرّب تاني.` })
+  }, REQUEST_TIMEOUT_MS)
+  // Cleared on finish/close below, and deliberately not unref'd: an unref'd timer never fires
+  // when the loop is idle, which is exactly when a hung request needs the guard.
+  res.on('finish', () => clearTimeout(timer))
+  res.on('close', () => clearTimeout(timer))
+  next()
+})
+
 app.use(express.json({ limit: '20mb' }))
+// A body that will not parse is an answerable error, not a dead connection.
+app.use((err, req, res, next) => {
+  if (!err) return next()
+  if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    console.error(`[req] ${req.method} ${req.originalUrl} bad JSON body: ${err.message}`)
+    return res.status(400).json({ error: 'الطلب وصل بصيغة مش مفهومة (JSON غلط).' })
+  }
+  if (err.type === 'entity.too.large') {
+    console.error(`[req] ${req.method} ${req.originalUrl} body too large`)
+    return res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' })
+  }
+  return next(err)
+})
 
 /* ------------------------------------------------------------------- auth */
 
@@ -168,6 +222,32 @@ function loginPage(failed) {
 <button type="submit">دخول</button>${failed ? '<div class="err">كلمة السر غلط.</div>' : ''}
 </form></body></html>`
 }
+
+/* ------------------------------------------------------------------ cors */
+
+// The page is served by this server and every call in app.js is a relative path, so it is
+// same-origin and no preflight should ever happen. Answering OPTIONS anyway means a stray
+// cross-origin caller (a second web view, a desktop browser tab on another host) gets a real
+// answer instead of the connection dying, which the client would show as "Load failed".
+app.use((req, res, next) => {
+  if (req.method !== 'OPTIONS') return next()
+  const origin = req.headers.origin || '*'
+  res.set('Access-Control-Allow-Origin', origin)
+  res.set('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS')
+  res.set('Access-Control-Allow-Headers', 'Content-Type')
+  res.set('Access-Control-Max-Age', '600')
+  res.set('Vary', 'Origin')
+  console.log(`[req] OPTIONS ${req.originalUrl} answered for origin ${origin}`)
+  res.status(204).end()
+})
+
+// Diagnostics over GET on purpose: if a write is what fails, a GET report still arrives.
+// The phone's log then names the page's real origin and the exact request that failed.
+app.get('/api/diag', (req, res) => {
+  const parts = Object.entries(req.query || {}).map(([k, v]) => `${k}=${String(v).slice(0, 300)}`)
+  console.log(`[diag] ${parts.join(' ') || '(no fields)'} | origin header: ${req.headers.origin || '(none)'}`)
+  res.json({ ok: true, origin: req.headers.origin || null, node: process.version })
+})
 
 /* ------------------------------------------------------------------ files */
 
@@ -646,8 +726,21 @@ app.get('/api/events', (req, res) => {
 
 app.use((err, req, res, next) => {
   const status = err.statusCode || 500
-  if (status >= 500) console.error(err)
-  res.status(status).json({ error: String(err.message || err) })
+  console.error(`[req] ${req.method} ${req.originalUrl} failed: ${err && err.stack ? err.stack : err}`)
+  if (res.headersSent) {
+    // Nothing can be sent now, but the request must at least be closed rather than left hanging.
+    return res.end()
+  }
+  res.status(status).json({ error: String((err && err.message) || err) })
+})
+
+// Last line of defence: a throw from a callback outside the promise chain would otherwise take the
+// whole process down and leave the page with a dead server.
+process.on('uncaughtException', (err) => {
+  console.error(`[fatal] uncaught exception: ${err && err.stack ? err.stack : err}`)
+})
+process.on('unhandledRejection', (err) => {
+  console.error(`[fatal] unhandled rejection: ${err && err.stack ? err.stack : err}`)
 })
 
 const recovered = camp.recoverInterrupted()
@@ -658,9 +751,16 @@ camp.startScheduler()
 // server (behind HTTPS and APP_PASSWORD).
 const HOST = process.env.HOST || '127.0.0.1'
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`\n  WA Control:  http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`)
   console.log(PASSWORD ? '  Password protection is ON.' : '  No password set (local use).')
   console.log(`  Database: ${path.join(DATA_DIR, 'wa-control.db')}\n`)
   wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
 })
+
+// WebKit pools connections and reuses them. Under jitless a single query can hold the loop for
+// seconds, Node drops the socket at its 5s idle timeout, and WebKit then reuses a connection that
+// is already closed: the page sees that as "Load failed". Give WebKit far more room than Node's
+// default before a socket is closed.
+server.keepAliveTimeout = 65000
+server.headersTimeout = 66000
