@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs'
+import { normalisePhone } from './db.js'
 
 /**
  * Turns a spreadsheet (xlsx / csv) into rows we can show him before importing.
@@ -57,24 +58,8 @@ export async function readWorkbook(buffer) {
   })
 }
 
-/** Normalises a phone number to digits with country code. Egyptian local numbers get 20. */
-export function normalisePhone(raw, defaultCountry = '20') {
-  let digits = String(raw ?? '').replace(/[^\d+]/g, '')
-  if (!digits) return null
-  if (digits.startsWith('+')) digits = digits.slice(1)
-  if (digits.startsWith('00')) digits = digits.slice(2)
-  if (!digits) return null
-  if (digits.length === 11 && digits.startsWith('0')) {
-    // 01xxxxxxxxx -> 201xxxxxxxxx
-    return defaultCountry + digits.slice(1)
-  }
-  if (digits.length === 10 && digits.startsWith('1')) {
-    // 1xxxxxxxxx -> 201xxxxxxxxx
-    return defaultCountry + digits
-  }
-  if (digits.length < 8 || digits.length > 15) return null
-  return digits
-}
+// The import and manual entry share one normaliser, so a number means the same thing everywhere.
+export { normalisePhone } from './db.js'
 
 export function jidFromPhone(digits) {
   return `${digits}@s.whatsapp.net`
