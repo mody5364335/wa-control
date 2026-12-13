@@ -3,6 +3,11 @@
 #import "ViewController.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <string.h>
+#include <execinfo.h>
 
 /// Posted when the Node thread stops (or never starts). ViewController listens so it can show
 /// the log instead of spinning on a port that will never open.
@@ -49,10 +54,56 @@ void WALog(NSString *format, ...) {
     }
 }
 
+/* ------------------------------------------------------- fatal signal capture */
+
+// A SIGABRT from inside Node (a V8 CHECK failure, an assertion, an abort()) or a SIGSEGV takes
+// the whole process down and no @try/@catch can see it. This keeps a file descriptor open and
+// writes a marker from the signal handler, so the next log says where the process died instead
+// of ending in silence.
+static int gSignalLogFD = -1;
+
+static void WASignalHandler(int sig) {
+    const char *name = "signal";
+    switch (sig) {
+        case SIGABRT: name = "SIGABRT"; break;
+        case SIGSEGV: name = "SIGSEGV"; break;
+        case SIGBUS:  name = "SIGBUS"; break;
+        case SIGILL:  name = "SIGILL"; break;
+        case SIGFPE:  name = "SIGFPE"; break;
+        case SIGTRAP: name = "SIGTRAP"; break;
+        default: break;
+    }
+    char line[192];
+    int written = snprintf(line, sizeof line, "\n*** FATAL SIGNAL %s (%d) — the app is dying here ***\n", name, sig);
+    if (written > 0 && gSignalLogFD >= 0) {
+        write(gSignalLogFD, line, (size_t)written);
+    }
+
+    void *frames[64];
+    int count = backtrace(frames, 64);
+    backtrace_symbols_fd(frames, count, gSignalLogFD >= 0 ? gSignalLogFD : STDERR_FILENO);
+
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 static void WAHandleUncaughtException(NSException *exception) {
     WALog(@"UNCAUGHT EXCEPTION %@: %@", exception.name, exception.reason);
     WALog(@"%@", [[exception callStackSymbols] componentsJoinedByString:@"\n"]);
 }
+
+/// Called from main() before UIKit starts, so a death inside UIApplicationMain still leaves a
+/// trace in the file.
+void WAInstallCrashHandlers(void) {
+    gSignalLogFD = open(WALogFilePath().fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    NSSetUncaughtExceptionHandler(&WAHandleUncaughtException);
+    int handled[] = { SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP };
+    for (size_t i = 0; i < sizeof(handled) / sizeof(handled[0]); i++) {
+        signal(handled[i], WASignalHandler);
+    }
+}
+
+/* ------------------------------------------------------------------ lifecycle */
 
 @implementation AppDelegate
 
@@ -87,7 +138,7 @@ static void WAHandleUncaughtException(NSException *exception) {
         WALog(@"node_start returned %d", code);
     } @catch (NSException *exception) {
         WALog(@"Node threw while starting: %@: %@", exception.name, exception.reason);
-        WALog(@"%@", [[exception callStackSymbols] componentsJoinedByString:@"\n"]);
+        WALog(@"%@", [[exception.callStackSymbols copy] componentsJoinedByString:@"\n"]);
     }
 
     [[NSNotificationCenter defaultCenter] postNotificationName:WANodeExitedNotification
@@ -96,8 +147,6 @@ static void WAHandleUncaughtException(NSException *exception) {
 }
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    NSSetUncaughtExceptionHandler(&WAHandleUncaughtException);
-
     // Node's own output (console.log, stack traces, V8 messages) goes to the same file.
     freopen(WALogFilePath().fileSystemRepresentation, "a", stderr);
     freopen(WALogFilePath().fileSystemRepresentation, "a", stdout);
@@ -112,6 +161,7 @@ static void WAHandleUncaughtException(NSException *exception) {
     self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     self.window.rootViewController = [[ViewController alloc] init];
     [self.window makeKeyAndVisible];
+    WALog(@"window is up");
 
     // Node needs its own thread with a generous stack: V8 keeps a lot of state on it.
     NSThread *nodeThread = [[NSThread alloc] initWithBlock:^{
