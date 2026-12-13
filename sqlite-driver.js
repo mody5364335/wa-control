@@ -3,9 +3,15 @@
  *
  * Node 22.5+ ships `node:sqlite`, which is what the desktop/server build uses. Node runtimes
  * that do not have it (nodejs-mobile on iOS is Node 18) fall back to the same SQLite engine
- * compiled to WebAssembly (sql.js), behind a driver that mirrors the `node:sqlite` API the
+ * compiled to JavaScript (sql.js), behind a driver that mirrors the `node:sqlite` API the
  * rest of the code already calls: prepare().get()/all()/run(), exec(), changes,
  * lastInsertRowid.
+ *
+ * sql.js has two builds and only one of them works everywhere. iOS forbids JIT, so V8 there runs
+ * jitless (v8.dev/docs/cross-compile-ios), and jitless V8 has no WebAssembly at all: the global is
+ * simply undefined and sql-wasm.js aborts with "ReferenceError: WebAssembly is not defined".
+ * Where WebAssembly exists the wasm build is used; where it does not, the asm.js build is, which
+ * is ordinary JavaScript. Both expose the same API, so nothing above this file knows the difference.
  *
  * The fallback keeps the database in memory and writes the file out shortly after each change,
  * so callers never have to think about it.
@@ -33,7 +39,10 @@ try {
   native = null
 }
 
-export const engine = native ? 'node:sqlite' : 'sql.js'
+// jitless V8 (iOS) has no WebAssembly, so the wasm build of sql.js cannot run there.
+const hasWebAssembly = typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function'
+
+export const engine = native ? 'node:sqlite' : hasWebAssembly ? 'sql.js (wasm)' : 'sql.js (asm.js)'
 
 class SqlJsDatabase {
   constructor(file) {
@@ -104,9 +113,16 @@ class SqlJsDatabase {
  */
 export async function initPortableEngine() {
   if (native || sqljs) return engine
-  const initSqlJs = nodeRequire('sql.js')
-  const wasmDir = path.dirname(nodeRequire.resolve('sql.js/dist/sql-wasm.wasm'))
-  sqljs = await initSqlJs({ locateFile: (name) => path.join(wasmDir, name) })
+  if (hasWebAssembly) {
+    const initSqlJs = nodeRequire('sql.js')
+    const wasmDir = path.dirname(nodeRequire.resolve('sql.js/dist/sql-wasm.wasm'))
+    sqljs = await initSqlJs({ locateFile: (name) => path.join(wasmDir, name) })
+  } else {
+    // The memory-growth variant of the asm.js build: the plain one runs out of heap on a
+    // database that keeps growing, and this is the only build that works without WebAssembly.
+    const initAsm = nodeRequire('sql.js/dist/sql-asm-memory-growth.js')
+    sqljs = await initAsm()
+  }
   return engine
 }
 
