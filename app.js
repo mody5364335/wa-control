@@ -26,12 +26,51 @@ const state = {
 
 /* ------------------------------------------------------------------ utils */
 
+// A failed fetch is the one error this page cannot report to the server, so it is kept here and
+// the native side reads it out of localStorage and writes it into the same log file.
+const CLIENT_LOG_KEY = 'wa-client-log'
+
+// Sent over GET on purpose: if writes are the thing that fails, this report still reaches the
+// server and lands in the phone's log with the page's real origin in it.
+function reportToServer(fields) {
+  try {
+    const query = Object.entries(fields)
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value).slice(0, 300))}`)
+      .join('&')
+    fetch(`/api/diag?${query}`, { cache: 'no-store' }).catch(() => {})
+  } catch {
+    /* reporting must never break the page */
+  }
+}
+
+reportToServer({ event: 'page-load', origin: location.origin, href: location.href, ua: navigator.userAgent })
+
+function clientLog(line) {
+  try {
+    const previous = JSON.parse(localStorage.getItem(CLIENT_LOG_KEY) || '[]')
+    previous.push(`${new Date().toISOString()} ${line}`)
+    localStorage.setItem(CLIENT_LOG_KEY, JSON.stringify(previous.slice(-120)))
+  } catch {
+    /* storage full or disabled: the failure is already on screen */
+  }
+}
+
 async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  })
+  let res
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    })
+  } catch (err) {
+    const detail = `${method} ${path} -> ${(err && err.name) || 'Error'}: ${(err && err.message) || err}`
+    clientLog(`FETCH FAILED ${detail} (origin ${location.origin})`)
+    console.error(`[api] ${detail} (origin ${location.origin})`)
+    reportToServer({ event: 'fetch-failed', method, path, origin: location.origin, error: `${(err && err.name) || 'Error'}: ${(err && err.message) || err}` })
+    toast(`مفيش اتصال بالسيرفر: ${detail}`, 'err')
+    throw err
+  }
   const text = await res.text()
   let data = {}
   try {
@@ -1112,6 +1151,7 @@ $('#btn-preview-status').addEventListener('click', () => {
 
 function connectEvents() {
   const source = new EventSource('/api/events')
+  source.onerror = () => clientLog('EVENTSOURCE FAILED /api/events (readyState ' + source.readyState + ')')
   source.onmessage = (event) => {
     let payload
     try {
