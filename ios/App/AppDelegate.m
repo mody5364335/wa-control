@@ -1,30 +1,124 @@
 #import "AppDelegate.h"
 #import "NodeRunner.h"
 #import "ViewController.h"
+#include <stdarg.h>
+#include <stdio.h>
+
+/// Posted when the Node thread stops (or never starts). ViewController listens so it can show
+/// the log instead of spinning on a port that will never open.
+NSString *const WANodeExitedNotification = @"WANodeExitedNotification";
+
+NSString *WALogDirectory(void) {
+    NSString *documents = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *logs = [documents stringByAppendingPathComponent:@"logs"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:logs withIntermediateDirectories:YES attributes:nil error:NULL];
+    return logs;
+}
+
+NSString *WALogFilePath(void) {
+    return [WALogDirectory() stringByAppendingPathComponent:@"wa-control.log"];
+}
+
+/// Appends one timestamped line to Documents/logs/wa-control.log and to the device console.
+/// Every failure path in this app goes through here, so a build that breaks says why on screen
+/// and leaves a file the phone can hand back.
+void WALog(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+
+    NSLog(@"[wa-control] %@", message);
+
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [NSDate date], message];
+    NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *path = WALogFilePath();
+    NSFileManager *manager = [NSFileManager defaultManager];
+
+    @try {
+        if (![manager fileExistsAtPath:path]) {
+            [data writeToFile:path atomically:YES];
+            return;
+        }
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        [handle seekToEndOfFile];
+        [handle writeData:data];
+        [handle closeFile];
+    } @catch (NSException *exception) {
+        NSLog(@"[wa-control] could not write the log: %@", exception.reason);
+    }
+}
+
+static void WAHandleUncaughtException(NSException *exception) {
+    WALog(@"UNCAUGHT EXCEPTION %@: %@", exception.name, exception.reason);
+    WALog(@"%@", [[exception callStackSymbols] componentsJoinedByString:@"\n"]);
+}
 
 @implementation AppDelegate
 
 - (void)startNode {
-    // The bundled node project lives in the app's resources; Documents is where its data goes.
-    NSString *script = [[NSBundle mainBundle] pathForResource:@"nodejs-project/main" ofType:@"js"];
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSString *script = [bundle pathForResource:@"nodejs-project/main" ofType:@"js"];
+
+    WALog(@"bundle: %@", bundle.bundlePath);
+    WALog(@"node entry: %@", script ?: @"(not found in the app bundle)");
+
+    if (script == nil) {
+        WALog(@"FATAL: nodejs-project/main.js is missing from the app bundle, so Node cannot start.");
+        [[NSNotificationCenter defaultCenter] postNotificationName:WANodeExitedNotification
+                                                            object:nil
+                                                          userInfo:@{@"code": @(-404)}];
+        return;
+    }
+
     NSString *documents = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-    setenv("WA_CONTROL_HOME", [documents UTF8String], 1);
-    setenv("DATA_DIR", [[documents stringByAppendingPathComponent:@"data"] UTF8String], 1);
+    setenv("WA_CONTROL_HOME", documents.UTF8String, 1);
+    setenv("DATA_DIR", [documents stringByAppendingPathComponent:@"data"].UTF8String, 1);
     setenv("HOST", "127.0.0.1", 1);
     setenv("PORT", "3000", 1);
+    // Node 18 has no node:sqlite, so the portable WebAssembly engine is the one that runs here.
+    setenv("DB_ENGINE", "sqljs", 1);
     setenv("WA_LOG_LEVEL", "silent", 1);
 
-    [NodeRunner startEngineWithArguments:@[ @"node", script ]];
+    int code = -1;
+    @try {
+        WALog(@"starting node");
+        code = [NodeRunner startEngineWithArguments:@[ @"node", script ]];
+        WALog(@"node_start returned %d", code);
+    } @catch (NSException *exception) {
+        WALog(@"Node threw while starting: %@: %@", exception.name, exception.reason);
+        WALog(@"%@", [[exception callStackSymbols] componentsJoinedByString:@"\n"]);
+    }
+
+    [[NSNotificationCenter defaultCenter] postNotificationName:WANodeExitedNotification
+                                                        object:nil
+                                                      userInfo:@{@"code": @(code)}];
 }
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    NSSetUncaughtExceptionHandler(&WAHandleUncaughtException);
+
+    // Node's own output (console.log, stack traces, V8 messages) goes to the same file.
+    freopen(WALogFilePath().fileSystemRepresentation, "a", stderr);
+    freopen(WALogFilePath().fileSystemRepresentation, "a", stdout);
+
+    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+    WALog(@"--- launch: %@ %@ (%@), iOS %@ ---",
+          info[@"CFBundleDisplayName"] ?: @"wa-control",
+          info[@"CFBundleShortVersionString"] ?: @"?",
+          info[@"CFBundleVersion"] ?: @"?",
+          [[UIDevice currentDevice] systemVersion]);
+
     self.window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
     self.window.rootViewController = [[ViewController alloc] init];
     [self.window makeKeyAndVisible];
 
-    // Node needs its own thread with a generous stack.
-    NSThread *nodeThread = [[NSThread alloc] initWithTarget:self selector:@selector(startNode) object:nil];
-    [nodeThread setStackSize:4 * 1024 * 1024];
+    // Node needs its own thread with a generous stack: V8 keeps a lot of state on it.
+    NSThread *nodeThread = [[NSThread alloc] initWithBlock:^{
+        [self startNode];
+    }];
+    [nodeThread setStackSize:8 * 1024 * 1024];
+    [nodeThread setName:@"wa-control-node"];
     [nodeThread start];
     return YES;
 }
