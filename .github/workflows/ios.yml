@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - 'ios/**'
+      - 'server.js'
       - '.github/workflows/ios.yml'
 
 jobs:
@@ -22,18 +23,28 @@ jobs:
       - name: Fetch nodejs-mobile iOS framework
         run: |
           set -euo pipefail
-          curl -L -o /tmp/nodejs-mobile-ios.zip \
+          curl -fsSL -o /tmp/nodejs-mobile-ios.zip \
             https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-ios.zip
-          mkdir -p ios/vendor
+          rm -rf /tmp/nodejs-mobile-ios
           unzip -q /tmp/nodejs-mobile-ios.zip -d /tmp/nodejs-mobile-ios
-          echo "frameworks in the release:"
-          find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print
-          # The zip ships device and simulator builds; the app needs the device one.
-          DEV_FRAMEWORK=$(find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print | grep -vi simulator | head -1)
-          if [ -z "$DEV_FRAMEWORK" ]; then DEV_FRAMEWORK=$(find /tmp/nodejs-mobile-ios -maxdepth 6 -name 'NodeMobile.framework' -print -quit); fi
-          echo "using: $DEV_FRAMEWORK"
-          cp -R "$DEV_FRAMEWORK" ios/vendor/
-          lipo -info ios/vendor/NodeMobile.framework/NodeMobile || true
+          # The release is an xcframework with a device slice and a simulator slice. Take the
+          # device one by its path instead of hoping which of the two find returns first.
+          DEV=/tmp/nodejs-mobile-ios/NodeMobile.xcframework/ios-arm64/NodeMobile.framework
+          if [ ! -d "$DEV" ]; then
+            echo "::error::the release has no ios-arm64/NodeMobile.framework"
+            find /tmp/nodejs-mobile-ios -maxdepth 3 -type d
+            exit 1
+          fi
+          mkdir -p ios/vendor
+          rm -rf ios/vendor/NodeMobile.framework
+          cp -R "$DEV" ios/vendor/
+          ARCHS=$(lipo -archs ios/vendor/NodeMobile.framework/NodeMobile)
+          echo "architectures: $ARCHS"
+          if [ "$ARCHS" != "arm64" ]; then
+            echo "::error::the copied NodeMobile.framework is not an arm64 device build ($ARCHS)"
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' ios/vendor/NodeMobile.framework/Info.plist
           ls -la ios/vendor
 
       # The app code runs inside the bundle: copy it next to the node entry point and install
@@ -47,11 +58,34 @@ jobs:
           cp package-lock.json ios/nodejs-project/package-lock.json
           cd ios/nodejs-project
           npm install --omit=dev --no-audit --no-fund
+          # AppDelegate starts this exact file; if it is not there the app has nothing to run.
+          test -f main.js
+          test -f app/server.js
+          test -f node_modules/sql.js/dist/sql-wasm.wasm
+          node --input-type=module --check < main.js
+          echo "node project ready: $(du -sh . | cut -f1)"
 
       - name: XcodeGen
         run: |
-          brew install xcodegen
-          cd ios && xcodegen generate
+          set -euo pipefail
+          # Pinned release binary rather than Homebrew: the Intel macOS runner warns that it no
+          # longer builds bottles for this platform, and this build needs one tool from it.
+          if curl -fsSL -o /tmp/xcodegen.zip \
+              https://github.com/yonaskolb/XcodeGen/releases/download/2.42.0/xcodegen.zip; then
+            rm -rf /tmp/xcodegen-dist
+            unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+            chmod +x /tmp/xcodegen-dist/xcodegen/bin/xcodegen
+            export PATH="/tmp/xcodegen-dist/xcodegen/bin:$PATH"
+          fi
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            echo "release binary unavailable, falling back to Homebrew"
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+          cd ios
+          xcodegen generate
+          ls -la
 
       - name: Build (unsigned)
         run: |
@@ -65,13 +99,75 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
-            build | tail -40
+            build | tail -60
+
+      # A broken bundle should fail here, in the log, instead of on his phone.
+      - name: Verify the built app bundle
+        run: |
+          set -euo pipefail
+          APP=ios/build/Build/Products/Release-iphoneos/wa-control.app
+          fail() { echo "::error::$1"; exit 1; }
+
+          test -f "$APP/wa-control" || fail "app executable missing"
+          APP_ARCHS=$(lipo -archs "$APP/wa-control")
+          echo "app architectures: $APP_ARCHS"
+          [ "$APP_ARCHS" = "arm64" ] || fail "app is not arm64 ($APP_ARCHS)"
+
+          # The framework has to be embedded, arm64, and linked through @rpath.
+          FW="$APP/Frameworks/NodeMobile.framework/NodeMobile"
+          test -f "$FW" || fail "NodeMobile.framework is not embedded in Frameworks/"
+          FW_ARCHS=$(lipo -archs "$FW")
+          echo "NodeMobile architectures: $FW_ARCHS"
+          [ "$FW_ARCHS" = "arm64" ] || fail "embedded NodeMobile is not arm64 ($FW_ARCHS)"
+
+          LINKS=$(otool -L "$APP/wa-control")
+          echo "$LINKS"
+          case "$LINKS" in
+            *"@rpath/NodeMobile.framework/NodeMobile"*) echo "links @rpath/NodeMobile.framework/NodeMobile" ;;
+            *) fail "the app does not link @rpath/NodeMobile.framework/NodeMobile" ;;
+          esac
+
+          LOADCMDS=$(otool -l "$APP/wa-control")
+          case "$LOADCMDS" in
+            *"@executable_path/Frameworks"*) echo "runpath @executable_path/Frameworks present" ;;
+            *) fail "the app has no @executable_path/Frameworks runpath, so dyld cannot find the framework" ;;
+          esac
+
+          # What AppDelegate starts, and what Node needs next to it.
+          test -f "$APP/nodejs-project/main.js" || fail "nodejs-project/main.js is not in the bundle"
+          test -f "$APP/nodejs-project/app/server.js" || fail "nodejs-project/app/server.js is not in the bundle"
+          test -d "$APP/nodejs-project/node_modules" || fail "nodejs-project/node_modules is not in the bundle"
+          test -f "$APP/nodejs-project/node_modules/sql.js/dist/sql-wasm.wasm" || fail "sql.js wasm is not in the bundle"
+          test -f "$APP/nodejs-project/package.json" || fail "nodejs-project/package.json is not in the bundle"
+
+          # Launch-screen keys: a storyboard name with no storyboard behind it crashes UIKit at launch.
+          plutil -lint "$APP/Info.plist"
+          if /usr/libexec/PlistBuddy -c 'Print :UILaunchStoryboardName' "$APP/Info.plist" >/dev/null 2>&1; then
+            fail "UILaunchStoryboardName is set but no launch storyboard is bundled"
+          fi
+          /usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$APP/Info.plist" >/dev/null || fail "UILaunchScreen is missing"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+
+      # Unsigned builds carry no signature at all; an ad-hoc one makes the bundle internally
+      # consistent (nested framework included) for the tool that re-signs it on his side.
+      - name: Ad-hoc sign the bundle
+        run: |
+          set -euo pipefail
+          APP=ios/build/Build/Products/Release-iphoneos/wa-control.app
+          codesign --force --sign - --timestamp=none "$APP/Frameworks/NodeMobile.framework"
+          codesign --force --sign - --timestamp=none "$APP"
+          echo "--- framework ---"
+          codesign -dv --verbose=2 "$APP/Frameworks/NodeMobile.framework" 2>&1 | grep -E 'Identifier|Signature|TeamIdentifier' || true
+          echo "--- app ---"
+          codesign -dv --verbose=2 "$APP" 2>&1 | grep -E 'Identifier|Signature|TeamIdentifier' || true
+          codesign --verify --deep --strict --verbose=2 "$APP"
 
       - name: Package ipa
         run: |
           set -euo pipefail
-          APP=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)
-          echo "app: $APP"
+          APP=ios/build/Build/Products/Release-iphoneos/wa-control.app
+          rm -rf out
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/
           cd out
@@ -81,16 +177,12 @@ jobs:
           echo "--- what is inside the app ---"
           du -sh Payload/wa-control.app
           ls Payload/wa-control.app
-          echo "--- bundle id and version ---"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' Payload/wa-control.app/Info.plist
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Payload/wa-control.app/Info.plist
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/wa-control.app/Info.plist
-          echo "--- embedded node project ---"
-          ls Payload/wa-control.app/nodejs-project | head
-          ls Payload/wa-control.app/nodejs-project/app | head
           ls Payload/wa-control.app/Frameworks
-          echo "--- binary architectures ---"
-          lipo -info Payload/wa-control.app/wa-control
+          ls Payload/wa-control.app/nodejs-project | head
+          echo "--- unzipped again, signature still valid ---"
+          rm -rf /tmp/ipa-check && mkdir -p /tmp/ipa-check
+          unzip -q wa-control-unsigned.ipa -d /tmp/ipa-check
+          codesign --verify --deep --strict /tmp/ipa-check/Payload/wa-control.app
 
       - name: Build summary
         run: |
@@ -103,28 +195,28 @@ jobs:
             echo "- app: $(du -sh "$APP" | cut -f1)"
             echo "- bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
             echo "- executable: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
-            echo "- version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
-            echo "- architectures: $(lipo -info "$APP/wa-control")"
+            echo "- version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"))"
+            echo "- architectures: $(lipo -archs "$APP/wa-control")"
+            echo "- launch screen keys: $(/usr/libexec/PlistBuddy -c 'Print :UILaunchScreen' "$APP/Info.plist" >/dev/null && echo 'UILaunchScreen (no storyboard)' || echo MISSING)"
             echo ""
             echo "### Frameworks"
             echo '```'
             ls "$APP/Frameworks"
+            lipo -archs "$APP/Frameworks/NodeMobile.framework/NodeMobile"
+            codesign -dv "$APP/Frameworks/NodeMobile.framework" 2>&1 | head -4
+            echo '```'
+            echo "### App links / runpath"
+            echo '```'
+            otool -L "$APP/wa-control" | head -10
+            otool -l "$APP/wa-control" | grep -A2 LC_RPATH | grep path || true
             echo '```'
             echo "### nodejs-project"
             echo '```'
             ls "$APP/nodejs-project"
-            echo '```'
-            echo "### nodejs-project/app"
-            echo '```'
+            echo '--- app/ ---'
             ls "$APP/nodejs-project/app"
-            echo '```'
-            echo "### nodejs-project/node_modules (top level)"
-            echo '```'
+            echo '--- node_modules (top level) ---'
             ls "$APP/nodejs-project/node_modules" | head -40
-            echo '```'
-            echo "### NodeMobile architectures"
-            echo '```'
-            lipo -info "$APP/Frameworks/NodeMobile.framework/NodeMobile" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -134,4 +226,4 @@ jobs:
           path: out/wa-control-unsigned.ipa
           if-no-files-found: error
 
-# re-run: 2026-12-12
+# re-run: 2026-12-13 — launch fix (Info.plist), explicit runpath, ad-hoc signing, build-time checks
