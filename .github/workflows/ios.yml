@@ -53,7 +53,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ios/nodejs-project/app
-          cp server.js db.js sqlite-driver.js whatsapp.js broadcast.js campaigns.js import.js index.html styles.css ios/nodejs-project/app/
+          # Every root script and asset: server.js reads index.html, app.js and styles.css at boot,
+          # so a missing one is a dead panel, not a cosmetic problem. Copying by extension keeps
+          # this list from going stale when a file is added.
+          cp *.js *.html *.css ios/nodejs-project/app/
           node -e "const p=require('./package.json');const out={name:'wa-control-node',private:true,type:'module',dependencies:p.dependencies};require('fs').writeFileSync('ios/nodejs-project/package.json',JSON.stringify(out,null,2))"
           cp package-lock.json ios/nodejs-project/package-lock.json
           cd ios/nodejs-project
@@ -61,6 +64,9 @@ jobs:
           # AppDelegate starts this exact file; if it is not there the app has nothing to run.
           test -f main.js
           test -f app/server.js
+          for asset in index.html app.js styles.css; do
+            test -f "app/$asset" || { echo "::error::app/$asset is missing from the bundled node project"; exit 1; }
+          done
           test -f node_modules/sql.js/dist/sql-wasm.wasm
           # The iOS runtime is jitless V8, which has no WebAssembly, so the wasm build of sql.js
           # cannot load there and the asm.js build is the one that runs. If a future sql.js drops
@@ -140,6 +146,9 @@ jobs:
           # What AppDelegate starts, and what Node needs next to it.
           test -f "$APP/nodejs-project/main.js" || fail "nodejs-project/main.js is not in the bundle"
           test -f "$APP/nodejs-project/app/server.js" || fail "nodejs-project/app/server.js is not in the bundle"
+          for asset in index.html app.js styles.css; do
+            test -f "$APP/nodejs-project/app/$asset" || fail "nodejs-project/app/$asset is not in the bundle (the UI would not load)"
+          done
           test -d "$APP/nodejs-project/node_modules" || fail "nodejs-project/node_modules is not in the bundle"
           test -f "$APP/nodejs-project/node_modules/sql.js/dist/sql-wasm.wasm" || fail "sql.js wasm is not in the bundle"
           test -f "$APP/nodejs-project/node_modules/sql.js/dist/sql-asm-memory-growth.js" || fail "sql.js asm build is not in the bundle (the iOS runtime has no WebAssembly)"
@@ -231,5 +240,5 @@ jobs:
           path: out/wa-control-unsigned.ipa
           if-no-files-found: error
 
-# re-run: 2026-12-13c — no-WebAssembly SQLite (asm.js) and the undici-backed globals dropped,
-# on top of the launch fix, the ad-hoc signing and the build-time checks.
+# re-run: 2026-12-13d — webcrypto for Node 18, the UI assets actually bundled, no process.exit
+# from the node thread, on top of the asm.js SQLite and the undici-backed globals dropped.
