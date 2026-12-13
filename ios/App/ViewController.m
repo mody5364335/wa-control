@@ -11,17 +11,17 @@ static const NSInteger kMaxAttempts = 40;
 @interface ViewController () <WKNavigationDelegate>
 @property (strong, nonatomic) WKWebView *webView;
 @property (strong, nonatomic) UILabel *statusLabel;
-@property (strong, nonatomic) UITextView *logView;
 @property (strong, nonatomic) UIButton *retryButton;
 @property (nonatomic) NSInteger attempts;
 @property (nonatomic) BOOL nodeGone;
+@property (nonatomic) BOOL showingError;
 @end
 
 @implementation ViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithRed:0.96 green:0.97 blue:0.97 alpha:1];
+    self.view.backgroundColor = [UIColor whiteColor];
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     config.allowsInlineMediaPlayback = YES;
@@ -37,17 +37,6 @@ static const NSInteger kMaxAttempts = 40;
     self.statusLabel.text = @"بيبدأ التشغيل…";
     self.statusLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:self.statusLabel];
-
-    // Shown instead of the spinner when Node never answers: the reason, then the log file itself.
-    self.logView = [[UITextView alloc] initWithFrame:self.view.bounds];
-    self.logView.editable = NO;
-    self.logView.font = [UIFont fontWithName:@"Menlo" size:10] ?: [UIFont systemFontOfSize:10];
-    self.logView.textColor = [UIColor colorWithWhite:0.1 alpha:1];
-    self.logView.backgroundColor = [UIColor colorWithRed:0.98 green:0.98 blue:0.98 alpha:1];
-    self.logView.textContainerInset = UIEdgeInsetsMake(44, 10, 60, 10);
-    self.logView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.logView.hidden = YES;
-    [self.view addSubview:self.logView];
 
     self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.retryButton setTitle:@"إعادة المحاولة" forState:UIControlStateNormal];
@@ -83,18 +72,18 @@ static const NSInteger kMaxAttempts = 40;
     [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger code = [(NSHTTPURLResponse *)response statusCode];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.nodeGone) return;
+            if (self.nodeGone || self.showingError) return;
             if (code >= 200 && code < 400) {
                 self.statusLabel.hidden = YES;
-                self.logView.hidden = YES;
                 self.webView.hidden = NO;
                 [self.webView loadRequest:request];
             } else if (self.attempts < kMaxAttempts) {
                 self.statusLabel.text = [NSString stringWithFormat:@"بيبدأ التشغيل… (%ld)", (long)self.attempts];
                 [self performSelector:@selector(connect) withObject:nil afterDelay:0.5];
             } else {
-                self.statusLabel.text = error ? [NSString stringWithFormat:@"مقدرتش أوصل للسيرفر الداخلي:\n%@", error.localizedDescription] : @"السيرفر الداخلي مردّش.";
-                [self showLog];
+                NSString *reason = error ? [NSString stringWithFormat:@"مقدرتش أوصل للسيرفر الداخلي: %@", error.localizedDescription]
+                                         : @"السيرفر الداخلي مردّش.";
+                [self showError:reason];
             }
         });
     }] resume];
@@ -103,55 +92,77 @@ static const NSInteger kMaxAttempts = 40;
 - (void)nodeExited:(NSNotification *)note {
     NSNumber *code = note.userInfo[@"code"];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.webView.hidden) return; // the UI is already up; leave it alone
+        if (!self.webView.hidden || self.showingError) return; // the panel is already up
         self.nodeGone = YES;
-        self.statusLabel.text = [NSString stringWithFormat:@"نود وقف قبل ما يفتح السيرفر (code %@).", code ?: @"?"];
-        [self showLog];
+        [self showError:[NSString stringWithFormat:@"نود وقف قبل ما يفتح السيرفر (code %@).", code ?: @"?"]];
     });
 }
 
 - (void)retry {
     self.nodeGone = NO;
+    self.showingError = NO;
     self.attempts = 0;
-    self.logView.hidden = YES;
     self.retryButton.hidden = YES;
+    self.webView.hidden = YES;
     self.statusLabel.hidden = NO;
     self.statusLabel.text = @"بيبدأ التشغيل…";
     [self connect];
 }
 
-/// Puts the tail of Documents/logs/wa-control.log on screen: whatever broke, the reason is here.
-- (void)showLog {
-    NSString *text = [self readLogTail];
-    if (text.length == 0) {
-        text = @"مفيش لوج لسه. الملف بيتكتب في: Documents/logs/wa-control.log";
-    }
-    self.logView.text = [NSString stringWithFormat:@"%@\n\n— Documents/logs/wa-control.log —\n\n%@", self.statusLabel.text ?: @"", text];
+/// Replaces the web view's contents with a plain page: what failed, then the log file itself.
+/// That way a build that breaks shows the reason on the phone instead of a white screen.
+- (void)showError:(NSString *)reason {
+    self.showingError = YES;
     self.statusLabel.hidden = YES;
-    self.logView.hidden = NO;
+    self.webView.hidden = NO;
     self.retryButton.hidden = NO;
+
+    NSString *log = [self readLogTail];
+    if (log.length == 0) log = @"(الملف لسه فاضي)";
+
+    NSString *html = [NSString stringWithFormat:
+        @"<!doctype html><html><head><meta charset='utf-8'>"
+         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+         "<style>body{font:15px -apple-system,system-ui;margin:0;padding:16px;background:#fff;color:#111}"
+         "h1{font-size:17px;margin:0 0 6px}p{margin:0 0 12px;color:#333;font-size:14px}"
+         "code{font:12px Menlo;color:#666}"
+         "pre{white-space:pre-wrap;word-break:break-word;font:11px Menlo;background:#f5f5f7;"
+         "padding:12px;border-radius:8px;margin:0 0 60px;color:#111}</style></head><body>"
+         "<h1>%@</h1>"
+         "<p>اللوج محفوظ في <code>Documents/logs/wa-control.log</code> — من تطبيق Files: "
+         "On My iPhone ← WA Control ← logs.</p>"
+         "<pre>%@</pre></body></html>",
+        [self escapeHTML:reason], [self escapeHTML:log]];
+
+    [self.webView loadHTMLString:html baseURL:nil];
+}
+
+- (NSString *)escapeHTML:(NSString *)text {
+    NSMutableString *out = [text mutableCopy] ?: [NSMutableString string];
+    [out replaceOccurrencesOfString:@"&" withString:@"&amp;" options:0 range:NSMakeRange(0, out.length)];
+    [out replaceOccurrencesOfString:@"<" withString:@"&lt;" options:0 range:NSMakeRange(0, out.length)];
+    [out replaceOccurrencesOfString:@">" withString:@"&gt;" options:0 range:NSMakeRange(0, out.length)];
+    return out;
 }
 
 - (NSString *)readLogTail {
-    NSString *path = WALogFilePath();
-    NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:WALogFilePath()];
     if (handle == nil) return @"";
 
     @try {
         unsigned long long size = [handle seekToEndOfFile];
         const unsigned long long limit = 20000;
-        unsigned long long offset = size > limit ? size - limit : 0;
-        [handle seekToFileOffset:offset];
+        [handle seekToFileOffset:size > limit ? size - limit : 0];
         NSData *data = [handle readDataToEndOfFile];
         [handle closeFile];
-        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        return text ?: @"";
+        return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
     } @catch (NSException *exception) {
         return [NSString stringWithFormat:@"(could not read the log: %@)", exception.reason];
     }
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (self.showingError) return;
     self.webView.hidden = YES;
     self.statusLabel.hidden = NO;
     self.statusLabel.text = @"إعادة المحاولة…";
