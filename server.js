@@ -2,7 +2,7 @@ import 'dotenv/config'
 import express from 'express'
 import path from 'node:path'
 import fs from 'node:fs'
-import { isSea, getAsset } from 'node:sea'
+import { createRequire } from 'node:module'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import * as wa from './whatsapp.js'
@@ -56,8 +56,21 @@ const APP_DIR = (() => {
 })()
 
 // Single-file executables (built with `npm run build:exe`) embed the UI; everywhere else it is
-// read from disk. node:sea only exists in Node 20.12+, so it is loaded defensively: the iOS
-// build runs on Node 18 where the module is absent.
+// read from disk.
+// node:sea only exists on Node 20.12+. The iOS build runs on Node 18, where importing it throws
+// while the module loads, so it is resolved only when the app really is a single-file executable.
+// createRequire works from the ES module source and from the CommonJS bundle alike.
+const sea = (() => {
+  if (!globalThis.__waIsSea) return null
+  try {
+    return createRequire(process.execPath)('node:sea')
+  } catch {
+    return null
+  }
+})()
+const isSea = () => Boolean(sea && typeof sea.isSea === 'function' && sea.isSea())
+const getAsset = (file) => (sea && typeof sea.getAsset === 'function' ? sea.getAsset(file) : undefined)
+
 // UI files are read from disk when running from source, or from the executable's embedded
 // assets when it was built with `npm run build:exe`.
 function readUiFile(file) {
