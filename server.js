@@ -41,6 +41,7 @@ import {
   migrateLegacyJson,
   logActivity,
   jidFor,
+  isSendablePhone,
 } from './db.js'
 import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
@@ -321,6 +322,9 @@ function resolveTarget(target = {}) {
   return rows.slice(0, cap).map((c) => ({
     id: c.id,
     jid: jidFor(c.phone),
+    // Contacts created before the phone was normalised can hold a local number, which is not a
+    // real WhatsApp address. Flag them so the send reports it instead of pretending to deliver.
+    invalid: !isSendablePhone(c.phone),
     number: c.phone,
     name: c.name || c.phone,
     fields: (() => {
