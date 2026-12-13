@@ -155,7 +155,18 @@ export async function start({ recipients, message, image = null, batchSize = 5, 
           run.current = { jid: r.jid, name: r.name }
           emit('send', summary())
 
-          if (dryRun) {
+          if (r.invalid) {
+            // A local number has no WhatsApp address. Saying "sent" here is what made a message
+            // vanish with the UI reporting success.
+            run.failed += 1
+            run.results.push({
+              jid: r.jid,
+              name: r.name,
+              ok: false,
+              error: 'الرقم مش بصيغة دولية (لازم كود الدولة). عدّله من شاشة جهات الاتصال.',
+              at: new Date().toISOString(),
+            })
+          } else if (dryRun) {
             await sleep(120)
             run.sent += 1
             run.results.push({ jid: r.jid, name: r.name, ok: true, dryRun: true, text, missing, at: new Date().toISOString() })
