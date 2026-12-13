@@ -9,12 +9,23 @@
   <key>CFBundleDisplayName</key><string>WA Control</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleName</key><string>wa-control</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0.1</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSRequiresIPhoneOS</key><true/>
-  <key>UILaunchStoryboardName</key><string></string>
+  <!-- No launch storyboard ships with this app. An empty UILaunchStoryboardName makes UIKit
+       look up a storyboard named "" and throw NSInvalidArgumentException at launch, so the
+       key is gone and UILaunchScreen (iOS 14+) provides the blank launch screen instead. -->
+  <key>UILaunchScreen</key>
+  <dict/>
   <key>UISupportedInterfaceOrientations</key>
   <array><string>UIInterfaceOrientationPortrait</string></array>
+  <key>UISupportedInterfaceOrientations~ipad</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key><true/>
@@ -32,8 +43,9 @@
       </dict>
     </dict>
   </dict>
-  <key>UIBackgroundModes</key>
-  <array><string>audio</string></array>
+  <!-- The log file lives in Documents; these two keys make it reachable from the Files app. -->
+  <key>UIFileSharingEnabled</key><true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>UIRequiredDeviceCapabilities</key>
   <array><string>arm64</string></array>
 </dict>
