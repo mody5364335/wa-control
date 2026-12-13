@@ -226,4 +226,5 @@ jobs:
           path: out/wa-control-unsigned.ipa
           if-no-files-found: error
 
-# re-run: 2026-12-13 — launch fix (Info.plist), explicit runpath, ad-hoc signing, build-time checks
+# re-run: 2026-12-13b — launch fix (Info.plist), explicit runpath, ad-hoc signing,
+# build-time checks, fatal-signal logging and an on-screen error page.
