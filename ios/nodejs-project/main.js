@@ -9,6 +9,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { webcrypto } from 'node:crypto'
 
 const home = process.env.WA_CONTROL_HOME || process.env.HOME || process.cwd()
 const logDir = path.join(home, 'logs')
@@ -29,6 +30,38 @@ function describe(err) {
   if (!err) return String(err)
   if (err.stack) return err.stack
   return `${err.name || 'Error'}: ${err.message || err}`
+}
+
+/**
+ * Node 18 (nodejs-mobile) does not expose `crypto` on the global object; it only became a default
+ * global in Node 19. baileys destructures `globalThis.crypto.subtle` at import time, so the app
+ * dies there with "Cannot destructure property 'subtle' of 'globalThis.crypto'". The implementation
+ * itself is OpenSSL, not WebAssembly, so it works under jitless once it is reachable: it just has
+ * to be put on the global before anything imports baileys.
+ */
+function installWebCrypto() {
+  const current = globalThis.crypto
+  if (current && current.subtle && typeof current.getRandomValues === 'function') {
+    log('crypto: already global')
+    return
+  }
+  try {
+    Object.defineProperty(globalThis, 'crypto', {
+      value: webcrypto,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+    const installed = globalThis.crypto
+    log(`crypto: installed node:crypto webcrypto (subtle=${Boolean(installed && installed.subtle)}, ` +
+        `getRandomValues=${typeof (installed && installed.getRandomValues)}, ` +
+        `randomUUID=${typeof (installed && installed.randomUUID)})`)
+    if (!installed || !installed.subtle || typeof installed.getRandomValues !== 'function') {
+      log('crypto: WARNING webcrypto is missing subtle or getRandomValues')
+    }
+  } catch (err) {
+    log(`crypto: could not install webcrypto: ${err && err.message}`)
+  }
 }
 
 /**
@@ -57,8 +90,9 @@ function dropWebApisThatNeedWebAssembly() {
 }
 
 process.on('uncaughtException', (err) => {
+  // No process.exit here: on iOS that terminates the whole app, which is what hid the failure
+  // before. Log it and let the app stay up so it can show this file on screen.
   log(`UNCAUGHT EXCEPTION: ${describe(err)}`)
-  process.exit(1)
 })
 process.on('unhandledRejection', (err) => {
   log(`UNHANDLED REJECTION: ${describe(err)}`)
@@ -76,7 +110,8 @@ async function main() {
   process.env.PORT = process.env.PORT || '3000'
   log(`data dir ${dataDir}`)
 
-  // Must happen before the first import that touches axios/baileys.
+  // Both must happen before the first import that touches axios/baileys.
+  installWebCrypto()
   dropWebApisThatNeedWebAssembly()
 
   const { initPortableEngine } = await import('./app/sqlite-driver.js')
