@@ -91,7 +91,9 @@ export async function connect() {
   ensureDataDir()
   try {
     const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
-    const version = (await fetchLatestBaileysVersion().catch(() => ({}))).version
+    // This is a real HTTP call to WhatsApp and axios has no default timeout: if it hangs, the
+    // POST /api/connect that triggered it never answers, which the phone shows as "Load failed".
+    const version = (await withTimeout(fetchLatestBaileysVersion(), 6000, 'جلب إصدار واتساب').catch(() => ({}))).version
 
     sock = makeWASocket({
       version,
@@ -207,24 +209,43 @@ export function isOpen() {
   return state.status === 'open' && !!sock
 }
 
+/**
+ * A baileys call that waits on the WhatsApp server can wait forever, and an HTTP handler that
+ * never answers is exactly what the phone shows as WebKit's "Load failed" instead of a message.
+ * Every call that goes out to WhatsApp and backs a request is bounded with this.
+ */
+export function withTimeout(promise, ms, label) {
+  let timer = null
+  const guard = new Promise((_, reject) => {
+    // No unref here: an unref'd timer does not fire when the loop has nothing else to do, and
+    // then this guard silently never fires. It is cleared in finally() instead.
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error(`${label} مجاش رد خلال ${Math.round(ms / 1000)} ثانية.`), { statusCode: 504 }))
+    }, ms)
+  })
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer))
+}
+
 /* ---------------------------------------------------------------- profile */
 
 export async function getProfile() {
   const s = requireOpen()
   const id = state.me?.id
   let about = null
-  try {
-    const res = await s.fetchStatus(id)
-    const entry = Array.isArray(res) ? res[0] : res
-    about = entry?.[id]?.status ?? entry?.status ?? null
-  } catch {
-    about = null
-  }
   let photo = null
-  try {
-    photo = (await s.profilePictureUrl(id, 'image')) || null
-  } catch {
-    photo = null
+  if (id) {
+    try {
+      const res = await withTimeout(s.fetchStatus(id), 8000, 'جلب النبذة')
+      const entry = Array.isArray(res) ? res[0] : res
+      about = entry?.[id]?.status ?? entry?.status ?? null
+    } catch {
+      about = null
+    }
+    try {
+      photo = (await withTimeout(s.profilePictureUrl(id, 'image'), 8000, 'جلب صورة البروفايل')) || null
+    } catch {
+      photo = null
+    }
   }
   return { id, number: state.me?.number, name: state.me?.name || '', about, photo }
 }
@@ -233,7 +254,7 @@ export async function setProfileName(name) {
   const s = requireOpen()
   const clean = String(name || '').trim()
   if (!clean) throw new Error('الاسم ما ينفعش يكون فاضي.')
-  await s.updateProfileName(clean)
+  await withTimeout(s.updateProfileName(clean), 20000, 'الاسم')
   if (state.me) state.me.name = clean
   emit('status', snapshot())
   return { name: clean }
