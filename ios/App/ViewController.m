@@ -4,17 +4,24 @@
 // Declared in AppDelegate.m.
 extern NSString *const WANodeExitedNotification;
 extern NSString *WALogFilePath(void);
+extern void WALog(NSString *format, ...);
 
 static NSString *const kLocalURL = @"http://127.0.0.1:3000/";
+static NSString *const kStateURL = @"http://127.0.0.1:3000/api/state";
 static const NSInteger kMaxAttempts = 40;
+static const NSTimeInterval kHeartbeatInterval = 5.0;
+static const NSInteger kFailuresBeforeError = 3;
 
 @interface ViewController () <WKNavigationDelegate>
 @property (strong, nonatomic) WKWebView *webView;
 @property (strong, nonatomic) UILabel *statusLabel;
 @property (strong, nonatomic) UIButton *retryButton;
+@property (strong, nonatomic) NSTimer *heartbeat;
 @property (nonatomic) NSInteger attempts;
+@property (nonatomic) NSInteger consecutiveFailures;
 @property (nonatomic) BOOL nodeGone;
 @property (nonatomic) BOOL showingError;
+@property (nonatomic) BOOL panelUp;
 @end
 
 @implementation ViewController
@@ -56,6 +63,7 @@ static const NSInteger kMaxAttempts = 40;
 }
 
 - (void)dealloc {
+    [self.heartbeat invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -74,6 +82,7 @@ static const NSInteger kMaxAttempts = 40;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.nodeGone || self.showingError) return;
             if (code >= 200 && code < 400) {
+                WALog(@"panel: loading %@ from the local server", kLocalURL);
                 self.statusLabel.hidden = YES;
                 self.webView.hidden = NO;
                 [self.webView loadRequest:request];
@@ -89,12 +98,54 @@ static const NSInteger kMaxAttempts = 40;
     }] resume];
 }
 
+// Once the panel is up, keep checking that the server is still there. A server that dies after the
+// page loads leaves a rendered page whose every tap fails with WebKit's "Load failed", which is
+// exactly what a user cannot diagnose.
+- (void)startHeartbeat {
+    [self.heartbeat invalidate];
+    self.consecutiveFailures = 0;
+    __weak typeof(self) weakSelf = self;
+    self.heartbeat = [NSTimer scheduledTimerWithTimeInterval:kHeartbeatInterval repeats:YES block:^(NSTimer *timer) {
+        [weakSelf probe];
+    }];
+}
+
+- (void)probe {
+    if (self.showingError) return;
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kStateURL]];
+    request.timeoutInterval = 4;
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger code = [(NSHTTPURLResponse *)response statusCode];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.showingError) return;
+            if (code >= 200 && code < 400) {
+                self.consecutiveFailures = 0;
+                return;
+            }
+            self.consecutiveFailures += 1;
+            if (self.consecutiveFailures == 1) {
+                WALog(@"heartbeat: %@ did not answer (%@)", kStateURL, error.localizedDescription ?: @"no response");
+            }
+            if (self.consecutiveFailures >= kFailuresBeforeError) {
+                [self showError:[NSString stringWithFormat:@"السيرفر الداخلي وقف وهو شغال (%ld محاولات فاشلة). آخر خطأ: %@",
+                                 (long)self.consecutiveFailures, error.localizedDescription ?: @"مفيش رد"]];
+            }
+        });
+    }] resume];
+}
+
 - (void)nodeExited:(NSNotification *)note {
     NSNumber *code = note.userInfo[@"code"];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.webView.hidden || self.showingError) return; // the panel is already up
+        if (self.showingError) return;
+        // Even when the panel is already up: a dead node behind a live page is exactly the
+        // "Load failed" state, and it has to be visible.
         self.nodeGone = YES;
-        [self showError:[NSString stringWithFormat:@"نود وقف قبل ما يفتح السيرفر (code %@).", code ?: @"?"]];
+        [self.heartbeat invalidate];
+        [self showError:[NSString stringWithFormat:@"نود وقف (code %@).", code ?: @"?"]];
     });
 }
 
@@ -109,14 +160,31 @@ static const NSInteger kMaxAttempts = 40;
     [self connect];
 }
 
-/// Replaces the web view's contents with a plain page: what failed, then the log file itself.
-/// That way a build that breaks shows the reason on the phone instead of a white screen.
+/// Replaces the web view's contents with a plain page: what failed, then the log file itself,
+/// then whatever the page recorded about its own failed requests.
 - (void)showError:(NSString *)reason {
     self.showingError = YES;
+    [self.heartbeat invalidate];
     self.statusLabel.hidden = YES;
     self.webView.hidden = NO;
     self.retryButton.hidden = NO;
 
+    WALog(@"showing the error page: %@", reason);
+
+    __weak typeof(self) weakSelf = self;
+    // The page keeps its own record of failed fetches; pull it into the file so it travels with
+    // the log instead of living only in the web view's storage.
+    [self.webView evaluateJavaScript:@"(function(){try{return localStorage.getItem('wa-client-log')||''}catch(e){return ''}})()"
+                   completionHandler:^(id result, NSError *error) {
+        NSString *clientLog = [result isKindOfClass:[NSString class]] ? result : @"";
+        if (clientLog.length > 0) {
+            WALog(@"requests the page could not make:\n%@", clientLog);
+        }
+        [weakSelf renderErrorPage:reason clientLog:clientLog];
+    }];
+}
+
+- (void)renderErrorPage:(NSString *)reason clientLog:(NSString *)clientLog {
     NSString *log = [self readLogTail];
     if (log.length == 0) log = @"(الملف لسه فاضي)";
 
@@ -127,12 +195,15 @@ static const NSInteger kMaxAttempts = 40;
          "h1{font-size:17px;margin:0 0 6px}p{margin:0 0 12px;color:#333;font-size:14px}"
          "code{font:12px Menlo;color:#666}"
          "pre{white-space:pre-wrap;word-break:break-word;font:11px Menlo;background:#f5f5f7;"
-         "padding:12px;border-radius:8px;margin:0 0 60px;color:#111}</style></head><body>"
+         "padding:12px;border-radius:8px;margin:0 0 16px;color:#111}</style></head><body>"
          "<h1>%@</h1>"
          "<p>اللوج محفوظ في <code>Documents/logs/wa-control.log</code> — من تطبيق Files: "
          "On My iPhone ← WA Control ← logs.</p>"
+         "%@"
          "<pre>%@</pre></body></html>",
-        [self escapeHTML:reason], [self escapeHTML:log]];
+        [self escapeHTML:reason],
+        clientLog.length > 0 ? [NSString stringWithFormat:@"<p><b>الطلبات اللي الصفحة مقدرتش تعملها:</b></p><pre>%@</pre>", [self escapeHTML:clientLog]] : @"",
+        [self escapeHTML:log]];
 
     [self.webView loadHTMLString:html baseURL:nil];
 }
@@ -161,8 +232,22 @@ static const NSInteger kMaxAttempts = 40;
     }
 }
 
+/* -------------------------------------------------------------- navigation */
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (self.showingError) return;
+    if (!self.panelUp) {
+        self.panelUp = YES;
+        WALog(@"panel loaded from %@", webView.URL.absoluteString);
+        [self startHeartbeat];
+    }
+}
+
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     if (self.showingError) return;
+    WALog(@"web view failed to load %@: %@", webView.URL.absoluteString ?: kLocalURL, error.localizedDescription);
+    self.panelUp = NO;
+    [self.heartbeat invalidate];
     self.webView.hidden = YES;
     self.statusLabel.hidden = NO;
     self.statusLabel.text = @"إعادة المحاولة…";
