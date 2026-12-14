@@ -466,3 +466,103 @@ label > .field { margin-top: 6px; }
   .segmented button { flex: 0 0 auto; padding: 7px 14px; }
   .mobile-account { display: none; }
 }
+
+/* ---------------------------------------------------------- signature */
+
+.signature {
+  display: flex; align-items: center; gap: 9px;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+}
+.signature-mark {
+  width: 30px; height: 30px; border-radius: 8px;
+  display: grid; place-items: center; flex-shrink: 0;
+  background: #111827; color: #fff;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .6px;
+}
+.signature-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.signature-label { font-size: 9.5px; letter-spacing: .3px; color: var(--faint); }
+.signature-name { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.signature-version { font-size: 10.5px; color: var(--faint); direction: ltr; }
+
+.credit-card {
+  display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center;
+  padding: 18px 16px 14px;
+}
+.credit-mark {
+  width: 52px; height: 52px; border-radius: 14px;
+  display: grid; place-items: center;
+  background: #111827; color: #fff;
+  font-size: 16px; font-weight: 700; letter-spacing: .8px;
+}
+.credit-body { min-width: 0; }
+.credit-eyebrow { font-size: 10.5px; letter-spacing: .6px; color: var(--faint); }
+.credit-name { font-size: 16px; font-weight: 680; letter-spacing: -.2px; margin-top: 1px; }
+.credit-ar { font-size: 13.5px; color: var(--text-2); }
+.credit-phone {
+  display: inline-block; margin-top: 4px;
+  font-size: 13px; font-weight: 600; color: var(--accent);
+  text-decoration: none; letter-spacing: .3px;
+}
+.credit-meta {
+  grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 10px;
+  border-top: 1px solid var(--line-soft); padding-top: 10px; margin-top: 4px;
+  font-size: 11px; color: var(--faint);
+}
+
+/* --------------------------------------------------------- account line */
+
+.account-line {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 10px 12px; margin-bottom: 12px; text-align: start; cursor: pointer;
+  box-shadow: var(--shadow);
+}
+.account-line:active { background: #fbfbfc; }
+.account-line-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.account-line-action { font-size: 12.5px; font-weight: 600; color: var(--accent); flex-shrink: 0; }
+
+/* ------------------------------------------------------------- advanced */
+
+details.adv { padding: 0; }
+details.adv > summary {
+  list-style: none; cursor: pointer;
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 14px; font-size: 14px; font-weight: 650;
+}
+details.adv > summary::-webkit-details-marker { display: none; }
+details.adv > summary::after {
+  content: '‹'; margin-inline-start: auto; color: var(--faint);
+  font-size: 17px; transform: rotate(90deg); transition: transform .15s ease;
+}
+details.adv[open] > summary::after { transform: rotate(-90deg); }
+details.adv > summary .hint { font-weight: 400; }
+details.adv > .grid-4, details.adv > .summary, details.adv > #readiness { margin-inline: 14px; }
+details.adv > .summary { margin-bottom: 12px; }
+details.adv > #readiness { padding-bottom: 14px; }
+
+/* one primary action, two secondaries */
+.send-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.send-actions .btn-primary { grid-column: 1 / -1; order: -1; }
+@media (min-width: 900px) {
+  .send-actions { display: flex; justify-content: flex-end; }
+  .send-actions .btn-primary { order: 0; }
+}
+
+/* ------------------------------------------------------------ lockup */
+
+.brand-lockup { display: flex; flex-direction: column; line-height: 1.15; }
+.brand-company { font-size: 9.5px; letter-spacing: 1.4px; color: var(--faint); text-transform: uppercase; }
+.brand-name { font-size: 14px; font-weight: 660; letter-spacing: -.1px; }
+.mark { background: #111827; }
+
+.credit-company { font-size: 10.5px; letter-spacing: 1.6px; color: var(--faint); text-transform: uppercase; }
+.credit-app { font-size: 15px; font-weight: 680; letter-spacing: -.2px; margin-bottom: 6px; }
+.credit-eyebrow { margin-top: 2px; }
+
+.credit-ig {
+  display: inline-block; margin: 2px 0 8px;
+  font-size: 12px; font-weight: 550; color: var(--text-2);
+  text-decoration: none; border-bottom: 1px solid var(--line-strong);
+  padding-bottom: 1px; direction: ltr;
+}
+.credit-ig:active { color: var(--accent); border-color: var(--accent); }
