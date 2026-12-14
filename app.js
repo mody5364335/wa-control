@@ -1207,7 +1207,7 @@ async function loadAbout() {
         <a class="credit-phone" href="tel:${esc(about.credits.phone)}" dir="ltr">${esc(about.credits.phone)}</a>
       </div>
       <div class="credit-meta">
-        <span>© 2026 Qodra. كل الحقوق محفوظة.</span>
+        <span><bdi dir="ltr">© 2026 Qodra.</bdi> كل الحقوق محفوظة.</span>
         <span>إصدار ${esc(about.version)} · ${esc(about.build)}</span>
       </div>`
     if ($('#about-card')) $('#about-card').innerHTML = html
