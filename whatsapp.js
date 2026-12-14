@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import fs2 from 'node:fs'
 import { createRequire } from 'node:module'
-import { upsertWhatsAppContacts, db, isOpen as dbIsOpen } from './db.js'
+import { upsertWhatsAppContacts, db, isOpen as dbIsOpen, groupCreate, groupGet, groupUpdate, groupsAll, settingsGet, settingsSave } from './db.js'
 import { activeAccountId, accountAuthDir, accountSetNumber } from './accounts.js'
 
 const makeWASocket = baileys.makeWASocket || baileys.default
@@ -77,6 +77,71 @@ function setState(patch) {
   emit('status', snapshot())
 }
 
+/**
+ * Contacts WhatsApp has told us about in this session. A linked device is not given the phone's
+ * address book: WhatsApp shares the contacts it has a relationship with (people in your chats,
+ * contacts saved on the phone that WhatsApp itself synced, and group participants). That is the
+ * whole of what any linked client can see, and it is what this collects.
+ */
+const seenContacts = new Map()
+
+function rememberContacts(list) {
+  for (const c of list || []) {
+    const id = c?.id || c?.jid
+    if (id) seenContacts.set(String(id), c)
+  }
+}
+
+/**
+ * Puts every contact this number knows into one group, and refreshes that group each time the
+ * account opens. Numbers WhatsApp never shared are not invented: they are simply not there.
+ */
+export async function syncContacts({ force = false } = {}) {
+  if (!dbIsOpen()) return { ok: false, reason: 'no-account' }
+  const settings = settingsGet()
+  if (!force && settings.syncContacts === false) return { ok: false, reason: 'disabled' }
+
+  // Group participants are the other reliable source: WhatsApp always sends those.
+  const extra = []
+  try {
+    if (sock) {
+      const groups = await withTimeout(sock.groupFetchAllParticipating(), 12000, 'جلب المجموعات').catch(() => null)
+      for (const g of Object.values(groups || {})) {
+        for (const p of g.participants || []) extra.push({ id: p.id, jid: p.id, name: p.name || p.notify || '' })
+      }
+    }
+  } catch {
+    /* groups are a bonus, not a requirement */
+  }
+
+  const list = [...seenContacts.values(), ...extra]
+  const added = upsertWhatsAppContacts(list)
+
+  const number = state.me?.number ? `+${state.me.number}` : ''
+  const groupName = number ? `جهات واتساب · ${number}` : 'جهات واتساب'
+  const ids = db
+    .prepare("SELECT id FROM contacts WHERE source = 'whatsapp'")
+    .all()
+    .map((r) => r.id)
+
+  let groupId = settings.waGroupId || null
+  let group = groupId ? groupGet(groupId) : null
+  if (!group) {
+    const existing = groupsAll().find((g) => g.name === groupName)
+    group = existing ? groupGet(existing.id) : groupCreate({ name: groupName })
+  } else if (group.name !== groupName) {
+    group = groupUpdate(group.id, { name: groupName })
+  }
+  if (group && ids.length) groupUpdate(group.id, { contactIds: ids })
+  if (group) settingsSave({ waGroupId: group.id })
+
+  const total = db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
+  const result = { ok: true, added, total, group: group?.name || groupName, groupCount: ids.length, at: new Date().toISOString() }
+  console.log(`[sync] ${added} new, ${ids.length} in the group, ${total} contacts total`)
+  emit('contacts', { count: total, synced: result })
+  return result
+}
+
 function onContacts(list) {
   const changed = upsertWhatsAppContacts(list)
   if (changed) emit('contacts', { count: contactCount() })
@@ -121,7 +186,9 @@ export async function connect() {
       printQRInTerminal: false,
       browser: Browsers.ubuntu('Chrome'),
       markOnlineOnConnect: false,
-      syncFullHistory: false,
+      // The full history sync is what carries the contact list for this number. Without it
+      // WhatsApp sends only the chats it decides to, and the contact sync has nothing to read.
+      syncFullHistory: true,
       generateHighQualityLinkPreview: false,
     })
 
@@ -151,6 +218,10 @@ export async function connect() {
         })
         // The account now knows which number it is, which is what the account list shows.
         accountSetNumber(activeAccountId(), jidNumber(user.id))
+        // WhatsApp streams the history (and with it the contacts) just after the socket opens.
+        setTimeout(() => {
+          syncContacts().catch((err) => console.log(`[sync] ${err?.message || err}`))
+        }, 6000)
         sock
           .groupFetchAllParticipating()
           .then((groups) => onContacts(Object.values(groups || {}).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
@@ -181,12 +252,19 @@ export async function connect() {
       }
     })
 
-    sock.ev.on('contacts.upsert', onContacts)
+    sock.ev.on('contacts.upsert', (list) => {
+      rememberContacts(list)
+      onContacts(list)
+    })
     sock.ev.on('contacts.update', onContacts)
     sock.ev.on('groups.upsert', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
     sock.ev.on('groups.update', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
-    sock.ev.on('messaging-history.set', ({ contacts }) => {
-      if (contacts?.length) onContacts(contacts)
+    sock.ev.on('messaging-history.set', ({ contacts, isLatest }) => {
+      if (contacts?.length) {
+        rememberContacts(contacts)
+        onContacts(contacts)
+      }
+      if (isLatest) syncContacts().catch((err) => console.log(`[sync] after history: ${err?.message || err}`))
     })
 
     setState({ status: 'connecting', error: null })
