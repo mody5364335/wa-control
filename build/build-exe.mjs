@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { applyWindowsResources } from './win-resources.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -98,6 +99,17 @@ if (target === 'mac' || process.platform === 'darwin') {
     run('codesign', ['--sign', '-', exePath])
   } catch {
     console.warn('  (codesign skipped)')
+  }
+}
+
+// 4. Windows icon and file properties. Best effort on purpose: an exe without a custom icon is
+// still a working exe, so a resource step that fails must not take the whole build down.
+if (target === 'win') {
+  try {
+    await applyWindowsResources(exePath)
+    console.log('· icon and file properties applied')
+  } catch (err) {
+    console.warn(`  (icon step skipped: ${err.message})`)
   }
 }
 
