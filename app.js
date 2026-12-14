@@ -27,6 +27,7 @@ const state = {
   logPage: 1,
   editingTemplate: null,
   editingContact: null,
+  selContacts: new Set(),
   statusImage: null,
   isMobile: false,
 }
@@ -454,8 +455,60 @@ async function loadContacts() {
     const to = Math.min(data.page * data.limit, data.total)
     $('#contacts-info').textContent = `${num(from)}–${num(to)} من ${num(data.total)}`
     $('#contacts-sub').textContent = `${num(data.total)} رقم محفوظ في الحساب ده.`
+    renderInvalidBanner(data.total)
     $('#c-prev').disabled = data.page <= 1
     $('#c-next').disabled = to >= data.total
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+/**
+ * Contacts WhatsApp sent us that are not phone numbers (a lid is a long identifier, not a
+ * number). They are already in the list, so the screen says how many and offers to remove them
+ * in one action instead of leaving him to delete 5,000 rows by hand.
+ */
+async function renderInvalidBanner(total) {
+  const el = $('#contacts-invalid')
+  if (!el) return
+  try {
+    const r = await api('/api/contacts/invalid')
+    if (!r.count) {
+      el.innerHTML = ''
+      return
+    }
+    const real = Number.isFinite(total) ? total - r.count : null
+    el.innerHTML = `<div class="card">
+      <div class="card-head"><h2>${num(r.count)} رقم مش رقم تليفون</h2></div>
+      <p class="hint">دي معرّفات واتساب اتحفظت كأرقام غلط، مش أرقام حقيقية.${
+        real === null ? '' : ` بعد ما تمسحهم هيفضل ${num(Math.max(real, 0))} رقم حقيقي.`
+      } الأرقام الحقيقية نفسها مش هتتأثر.</p>
+      <div class="row"><button class="btn btn-danger btn-sm" data-act="purge-invalid">امسح ${num(r.count)} رقم</button></div>
+    </div>`
+  } catch {
+    el.innerHTML = ''
+  }
+}
+
+async function purgeInvalidContacts() {
+  try {
+    const pre = await api('/api/contacts/invalid')
+    if (!pre.count) return toast('مفيش أرقام غلط.', 'ok')
+    confirmSheet({
+      title: 'مسح الأرقام الغلط',
+      text: `هيتشال ${num(pre.count)} رقم مش صالح من جهات الاتصال. الأرقام الحقيقية اللي في القائمة مش هتتأثر.`,
+      confirmLabel: `امسح ${num(pre.count)}`,
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const r = await api('/api/contacts/purge-invalid', { method: 'POST' })
+          toast(`اتشال ${num(r.removed)} رقم مش صالح.`, 'ok')
+          await Promise.all([loadLookups(), loadContacts()])
+        } catch (err) {
+          toast(err.message, 'err')
+        }
+      },
+    })
   } catch (err) {
     toast(err.message, 'err')
   }
@@ -470,7 +523,9 @@ function renderContacts() {
   $('#contacts-list').innerHTML = rows
     .map((c) => {
       const meta = [c.tags.map((t) => t.name).join(' · '), c.groups.map((g) => g.name).join(' · ')].filter(Boolean).join(' — ')
-      return `<div class="item">
+      const picked = state.selContacts.has(c.id)
+      return `<div class="item${picked ? ' is-picked' : ''}">
+        <label class="pick-box"><input type="checkbox" data-act="pick-contact" data-id="${c.id}" ${picked ? 'checked' : ''} aria-label="تحديد" /></label>
         <div class="item-body">
           <div class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">DNC</span>' : ''}</div>
           <div class="item-sub">+${esc(c.phone)}</div>
@@ -479,11 +534,52 @@ function renderContacts() {
         <div class="item-actions">
           <button data-act="edit-contact" data-id="${c.id}">تعديل</button>
           <button data-act="toggle-dnc" data-id="${c.id}">${c.dnc ? 'إلغاء DNC' : 'DNC'}</button>
-          <button class="danger" data-act="delete-contact" data-id="${c.id}">حذف</button>
         </div>
       </div>`
     })
     .join('')
+  renderContactsSelBar()
+}
+
+/** The bar that appears once something is ticked: the count, select-all, and one delete. */
+function renderContactsSelBar() {
+  const el = $('#contacts-selbar')
+  if (!el) return
+  const n = state.selContacts.size
+  if (!n) {
+    el.innerHTML = ''
+    return
+  }
+  el.innerHTML = `<div class="selbar">
+    <span class="selbar-count">محدد: ${count(n, 'رقم', 'رقمان', 'أرقام')}</span>
+    <div class="row-tight">
+      <button class="btn btn-ghost btn-sm" data-act="pick-all">تحديد كل النتائج</button>
+      <button class="btn btn-ghost btn-sm" data-act="pick-none">مسح التحديد</button>
+      <button class="btn btn-danger btn-sm" data-act="delete-picked">مسح المحدد</button>
+    </div>
+  </div>`
+}
+
+async function deletePickedContacts() {
+  const ids = [...state.selContacts]
+  if (!ids.length) return
+  confirmSheet({
+    title: 'مسح الأرقام المحددة',
+    text: `هيتشال ${count(ids.length, 'رقم', 'رقمان', 'أرقام')} من جهات الاتصال نهائي، ومن أي مجموعة أو وسم.`,
+    confirmLabel: `امسح ${num(ids.length)}`,
+    danger: true,
+    onConfirm: async () => {
+      try {
+        const r = await api('/api/contacts/delete', { method: 'POST', body: { ids } })
+        state.selContacts.clear()
+        toast(`اتشال ${count(r.removed, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+        await loadContacts()
+        loadLookups()
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+    },
+  })
 }
 
 function contactFormSheet(contact = null) {
@@ -612,20 +708,21 @@ function renderGroupSelects() {
 }
 
 async function openMembersSheet(group) {
-  const data = await api('/api/contacts?limit=500&sort=name')
   const full = await api(`/api/groups/${group.id}`)
   const chosen = new Set(full.group.contactIds)
+  let rows = []
+  let total = 0
+  let page = 0
   openSheet(
     sheetShell({
       title: `أعضاء ${group.name}`,
       body: `<input id="m-search" class="field" placeholder="ابحث" />
-        <div class="list picker" id="m-list"></div>`,
+        <div class="list picker" id="m-list"></div>
+        <div id="m-more"></div>`,
       foot: `<button class="btn btn-ghost" data-close>إغلاق</button><button class="btn btn-primary" id="m-save">حفظ</button>`,
     }),
   )
   const draw = () => {
-    const q = ($('#m-search').value || '').toLowerCase()
-    const rows = data.contacts.filter((c) => !q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q))
     $('#m-list').innerHTML = rows.length
       ? rows
           .map(
@@ -634,9 +731,30 @@ async function openMembersSheet(group) {
           )
           .join('')
       : '<div class="empty">مفيش نتائج.</div>'
+    $('#m-more').innerHTML =
+      rows.length < total
+        ? `<button class="btn btn-ghost btn-sm" id="m-load">حمّل ${num(Math.min(PICKER_PAGE, total - rows.length))} كمان</button> <span class="hint">عرض ${num(rows.length)} من ${num(total)}</span>`
+        : ''
+    if ($('#m-load')) $('#m-load').addEventListener('click', () => load(true))
   }
-  draw()
-  $('#m-search').addEventListener('input', draw)
+  const load = async (append = false) => {
+    const q = ($('#m-search').value || '').trim()
+    const next = append ? page + 1 : 1
+    try {
+      const data = await api(`/api/contacts?limit=${PICKER_PAGE}&sort=name&page=${next}&q=${encodeURIComponent(q)}`)
+      rows = append ? [...rows, ...data.contacts] : data.contacts
+      total = data.total
+      page = next
+      draw()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+  }
+  await load()
+  $('#m-search').addEventListener('input', () => {
+    clearTimeout(window.__mTimer)
+    window.__mTimer = setTimeout(() => load(), 300)
+  })
   $('#m-list').addEventListener('change', (event) => {
     const box = event.target.closest('input[type="checkbox"]')
     if (!box) return
@@ -724,10 +842,23 @@ async function loadSendView() {
   renderPlan()
 }
 
-async function loadPicker() {
+const PICKER_PAGE = 200
+
+/**
+ * One page of contacts at a time, filtered on the server.
+ *
+ * Loading the whole account into the browser is what used to hang the app: 5,000 rows meant
+ * 10,000 queries and a blocked server. The list now asks for a page, and search goes to the
+ * server too, so the work stays small no matter how many contacts the account holds.
+ */
+async function loadPicker({ append = false } = {}) {
+  const q = ($('#contact-search').value || '').trim()
+  const page = append ? (state.pickerPage || 1) + 1 : 1
   try {
-    const { contacts } = await api('/api/contacts?limit=5000&sort=name')
-    state.picker = contacts
+    const data = await api(`/api/contacts?limit=${PICKER_PAGE}&sort=name&page=${page}&q=${encodeURIComponent(q)}`)
+    state.picker = append ? [...(state.picker || []), ...data.contacts] : data.contacts
+    state.pickerTotal = data.total
+    state.pickerPage = page
     renderPicker()
   } catch (err) {
     toast(err.message, 'err')
@@ -735,13 +866,10 @@ async function loadPicker() {
 }
 
 function renderPicker() {
-  const q = ($('#contact-search').value || '').trim().toLowerCase()
-  const all = state.picker || []
-  const list = all.filter((c) => !q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q))
-  const shown = list.slice(0, 200)
+  const list = state.picker || []
   const el = $('#contact-list')
-  el.innerHTML = shown.length
-    ? shown
+  el.innerHTML = list.length
+    ? list
         .map(
           (c) => `<label class="item pick">
             <input type="checkbox" data-act="toggle-pick" data-id="${c.id}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.dnc ? 'disabled' : ''} />
@@ -753,17 +881,20 @@ function renderPicker() {
         )
         .join('')
     : '<div class="empty">مفيش أرقام.</div>'
-  if (list.length > shown.length) {
-    el.innerHTML += `<div class="empty">وفيه ${num(list.length - shown.length)} كمان. استخدم «تحديد الكل» أو ابحث بالاسم.</div>`
+  const total = state.pickerTotal || list.length
+  if (list.length < total) {
+    el.innerHTML += `<div class="row-tight" style="padding:10px 0"><button class="btn btn-ghost btn-sm" data-act="picker-more">حمّل ${num(Math.min(PICKER_PAGE, total - list.length))} كمان</button><span class="hint">عرض ${num(list.length)} من ${num(total)}</span></div>`
+  } else if (total > PICKER_PAGE) {
+    el.innerHTML += `<div class="hint" style="padding:10px 0">كل ${num(total)} ظاهرين.</div>`
   }
-  const blocked = all.filter((c) => c.dnc).length
-  $('#dnc-note').textContent = blocked ? `${num(blocked)} رقم في Do Not Contact ومش هيتضمن في أي إرسال.` : ''
+  $('#dnc-note').textContent = ''
   renderPickerCount()
 }
 
 function renderPickerCount() {
   const selected = state.selected.size
-  const usable = (state.picker || []).filter((c) => state.selected.has(c.id) && !c.dnc).length
+  const blockedLoaded = (state.picker || []).filter((c) => state.selected.has(c.id) && c.dnc).length
+  const usable = selected - blockedLoaded
   const el = $('#picker-count')
   el.textContent = selected
     ? `محدد: ${count(usable, 'رقم', 'رقمان', 'أرقام')}${selected !== usable ? ` (منهم ${num(selected - usable)} في DNC)` : ''}`
@@ -1261,7 +1392,7 @@ async function syncContacts() {
       el.textContent = r.reason === 'disabled' ? 'المزامنة التلقائية متوقفة.' : 'محتاج واتساب متصل.'
       return
     }
-    el.textContent = `${num(r.total)} رقم · ${num(r.groupCount)} في «${r.group}»`
+    el.textContent = `${num(r.total)} رقم · ${num(r.groupCount)} في «${r.group}»${r.skipped ? ` · ${num(r.skipped)} اتخطوا (مش أرقام)` : ''}`
     toast('اتسحبت جهات واتساب.', 'ok')
     await Promise.all([loadLookups(), loadContacts()])
   } catch (err) {
@@ -1660,13 +1791,52 @@ document.addEventListener('click', async (event) => {
       return
     }
     if (act === 'select-all') {
-      const q = ($('#contact-search').value || '').trim().toLowerCase()
-      const list = (state.picker || []).filter((c) => !c.dnc && (!q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q)))
-      list.forEach((c) => state.selected.add(c.id))
-      renderPicker()
-      renderPlan()
-      toast(`اتحدد ${count(list.length, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+      // Every match on the server, not just the rows loaded: the account can hold thousands.
+      const q = ($('#contact-search').value || '').trim()
+      try {
+        const { ids } = await api(`/api/contacts/ids?dnc=0&sort=name&q=${encodeURIComponent(q)}`)
+        ids.forEach((id) => state.selected.add(id))
+        renderPicker()
+        renderPlan()
+        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+      } catch (err) {
+        toast(err.message, 'err')
+      }
       return
+    }
+    if (act === 'picker-more') {
+      loadPicker({ append: true })
+      return
+    }
+    if (act === 'pick-contact') {
+      const cid = Number(el.dataset.id)
+      if (el.checked) state.selContacts.add(cid)
+      else state.selContacts.delete(cid)
+      const row = el.closest('.item')
+      if (row) row.classList.toggle('is-picked', el.checked)
+      renderContactsSelBar()
+      return
+    }
+    if (act === 'pick-all') {
+      try {
+        const params = contactQuery()
+        params.set('sort', params.get('sort') || 'name')
+        const { ids } = await api(`/api/contacts/ids?${params}`)
+        ids.forEach((cid) => state.selContacts.add(cid))
+        renderContacts()
+        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
+    if (act === 'pick-none') {
+      state.selContacts.clear()
+      renderContacts()
+      return
+    }
+    if (act === 'delete-picked') {
+      return deletePickedContacts()
     }
     if (act === 'select-none') {
       state.selected.clear()
@@ -1836,6 +2006,7 @@ document.addEventListener('click', async (event) => {
     }
     if (act === 'save-settings') return saveSettings()
     if (act === 'sync-contacts') return syncContacts()
+    if (act === 'purge-invalid') return purgeInvalidContacts()
     if (act === 'backup') {
       $('#backup-status').textContent = 'بيتنزل…'
       window.location.href = '/api/backup'
@@ -1861,7 +2032,10 @@ $('#contact-list').addEventListener('change', (event) => {
   renderPlan()
 })
 
-$('#contact-search').addEventListener('input', renderPicker)
+$('#contact-search').addEventListener('input', () => {
+  clearTimeout(window.__pickerTimer)
+  window.__pickerTimer = setTimeout(() => loadPicker(), 300)
+})
 $('#message').addEventListener('input', renderPlan)
 ;['#batch-size', '#batch-pause', '#delay-min', '#delay-max'].forEach((sel) => $(sel).addEventListener('input', renderPlan))
 $('#group-select').addEventListener('change', (event) => {
