@@ -189,7 +189,7 @@ const TITLES = {
   log: 'السجل',
   account: 'الحساب',
   more: 'المزيد',
-  none: 'WA Control',
+  none: 'Wa.Control',
 }
 
 function switchView(view) {
@@ -394,24 +394,16 @@ async function loadDashboard() {
     const c = data.campaigns || {}
     const log = data.log || {}
     const daily = data.daily || { sent: 0, cap: 200 }
-    $('#dash-sub').textContent = `${num(data.totalContacts)} رقم في الحساب ده.`
+    $('#dash-sub').textContent = data.totalContacts ? `${num(data.totalContacts)} رقم` : 'الحساب فاضي لسه'
 
     $('#dash-stats').innerHTML = [
       ['جهات الاتصال', num(data.totalContacts), `${num(data.last7)} في آخر 7 أيام`],
       ['VIP', num(data.vipContacts), `${num(data.groups)} مجموعة`],
-      ['اتبعت النهاردة', num(log.todaySent), `من ${num(daily.cap)}`],
-      ['فشل النهاردة', num(log.todayFailed), `${num(log.pending)} في الانتظار`],
+      ['اتبعت النهاردة', num(log.todaySent), daily.cap ? `من ${num(daily.cap)}` : ''],
+      ['فشل النهاردة', num(log.todayFailed), log.pending ? `${num(log.pending)} في الانتظار` : ''],
     ]
       .map(([label, value, sub]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`)
       .join('')
-
-    const pct = daily.cap ? Math.min(100, Math.round((daily.sent / daily.cap) * 100)) : 0
-    $('#dash-daily').innerHTML = `
-      <div class="card-head"><h2>حد الإرسال اليومي</h2><span class="hint">${num(daily.sent)} / ${num(daily.cap)}</span></div>
-      <div class="bar${pct > 85 ? ' is-high' : ''}"><i style="width:${pct}%"></i></div>
-      <p class="hint" style="margin-top:8px">${
-        daily.sent >= daily.cap ? 'وصلت الحد النهاردة. الإرسال بيكمل بكرة.' : `فاضل ${num(Math.max(0, daily.cap - daily.sent))} رسالة النهاردة.`
-      }</p>`
 
     const recent = data.recentContacts || []
     $('#dash-contacts').innerHTML = recent.length
@@ -585,7 +577,7 @@ async function loadGroupsView() {
 function renderGroups() {
   const el = $('#group-list')
   if (!state.groups.length) {
-    el.innerHTML = '<div class="card"><div class="empty">مفيش مجموعات بعد.</div></div>'
+    el.innerHTML = '<div class="card"><div class="empty">مفيش مجموعات.</div></div>'
     return
   }
   el.innerHTML = state.groups
@@ -687,7 +679,7 @@ function renderTemplates() {
   const el = $('#tpl-list')
   if (!el) return
   if (!state.templates.length) {
-    el.innerHTML = '<div class="card"><div class="empty">مفيش قوالب بعد.</div></div>'
+    el.innerHTML = '<div class="card"><div class="empty">مفيش قوالب.</div></div>'
     return
   }
   el.innerHTML = state.templates
@@ -1175,6 +1167,8 @@ async function loadAccountView() {
       </div>`
     : '<div class="empty">مفيش حساب مفتوح.</div>'
   $('#account-sub').textContent = active?.number ? `الرقم +${active.number}` : 'الربط والبروفايل والنسخ الاحتياطي.'
+  if ($('#set-max-day')) $('#set-max-day').value = state.settings.maxPerDay ?? 500
+  if ($('#set-sync')) $('#set-sync').checked = state.settings.syncContacts !== false
   renderStatus()
   if (s.status === 'open') loadProfile()
   loadAbout()
@@ -1201,17 +1195,55 @@ async function loadProfile() {
 async function loadAbout() {
   try {
     const about = await api('/api/about')
-    const html = `<div class="card-head"><h2>البرنامج</h2><span class="hint">${esc(about.version)}</span></div>
-      <div class="credit-name">${esc(about.credits.name)}</div>
-      <div>${esc(about.credits.nameAr)}</div>
-      <div class="credit-line">${esc(about.credits.phone)}</div>
-      <p class="hint" style="margin-top:8px">${esc(about.engine)} · Node ${esc(about.node)}</p>`
+    const html = `
+      <div class="credit-mark">W</div>
+      <div class="credit-body">
+        <div class="credit-company">Qodra</div>
+        <div class="credit-app">Wa.Control</div>
+        <a class="credit-ig" href="https://instagram.com/qodra.studio" target="_blank" rel="noopener">instagram.com/qodra.studio</a>
+        <div class="credit-eyebrow">تم التطوير بواسطة</div>
+        <div class="credit-name">${esc(about.credits.name)}</div>
+        <div class="credit-ar">${esc(about.credits.nameAr)}</div>
+        <a class="credit-phone" href="tel:${esc(about.credits.phone)}" dir="ltr">${esc(about.credits.phone)}</a>
+      </div>
+      <div class="credit-meta">
+        <span>© 2026 Qodra. كل الحقوق محفوظة.</span>
+        <span>إصدار ${esc(about.version)} · ${esc(about.build)}</span>
+      </div>`
     if ($('#about-card')) $('#about-card').innerHTML = html
     if ($('#more-about')) $('#more-about').innerHTML = html
-    if ($('#version-line')) $('#version-line').textContent = `${about.version}`
-    if ($('#credit-line')) $('#credit-line').textContent = about.credits.name
+    if ($('#version-line')) $('#version-line').textContent = about.version
   } catch {
     /* ignore */
+  }
+}
+
+async function saveSettings() {
+  try {
+    const maxPerDay = Math.max(50, Math.min(5000, Number($('#set-max-day').value) || 500))
+    await api('/api/settings', { method: 'POST', body: { maxPerDay, syncContacts: $('#set-sync').checked } })
+    state.settings = { ...state.settings, maxPerDay, syncContacts: $('#set-sync').checked }
+    $('#settings-status').textContent = 'اتحفظ.'
+    toast('اتحفظت الإعدادات.', 'ok')
+  } catch (err) {
+    $('#settings-status').textContent = err.message
+  }
+}
+
+async function syncContacts() {
+  const el = $('#sync-status')
+  el.textContent = 'بيسحب…'
+  try {
+    const r = await api('/api/contacts/sync', { method: 'POST' })
+    if (!r.ok) {
+      el.textContent = r.reason === 'disabled' ? 'المزامنة التلقائية متوقفة.' : 'محتاج واتساب متصل.'
+      return
+    }
+    el.textContent = `${num(r.total)} رقم · ${num(r.groupCount)} في «${r.group}»`
+    toast('اتسحبت جهات واتساب.', 'ok')
+    await Promise.all([loadLookups(), loadContacts()])
+  } catch (err) {
+    el.textContent = err.message
   }
 }
 
@@ -1780,6 +1812,8 @@ document.addEventListener('click', async (event) => {
       })
       return
     }
+    if (act === 'save-settings') return saveSettings()
+    if (act === 'sync-contacts') return syncContacts()
     if (act === 'backup') {
       $('#backup-status').textContent = 'بيتنزل…'
       window.location.href = '/api/backup'
