@@ -208,9 +208,34 @@ export function recoverInterrupted() {
   return { interrupted: res.changes, campaigns: campaigns.length }
 }
 
+/**
+ * A contact can be marked Do Not Contact after it was queued. That must stop the message, so the
+ * pending rows whose contact is DNC now are closed as skipped with the reason, and the claim
+ * query below never picks one up.
+ */
+function skipNewlyBlocked(campaignId) {
+  const rows = db
+    .prepare(
+      `SELECT r.id FROM campaign_recipients r JOIN contacts c ON c.id = r.contact_id
+       WHERE r.campaign_id = ? AND r.status = 'pending' AND c.dnc = 1`,
+    )
+    .all(campaignId)
+  for (const row of rows) {
+    db.prepare(`UPDATE campaign_recipients SET status = 'skipped', error = ?, updated_at = ? WHERE id = ? AND status = 'pending'`).run(
+      'الرقم في Do Not Contact',
+      now(),
+      row.id,
+    )
+  }
+  return rows.length
+}
+
 function claimNext(campaignId) {
   const next = db
-    .prepare(`SELECT * FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending' ORDER BY id LIMIT 1`)
+    .prepare(
+      `SELECT r.* FROM campaign_recipients r JOIN contacts c ON c.id = r.contact_id
+       WHERE r.campaign_id = ? AND r.status = 'pending' AND c.dnc = 0 ORDER BY r.id LIMIT 1`,
+    )
     .get(campaignId)
   if (!next) return null
   const claimed = db
@@ -266,6 +291,7 @@ export async function runCampaign(id, { dryRun = false } = {}) {
         break
       }
 
+      skipNewlyBlocked(id)
       const row = claimNext(id)
       if (!row) break
 
@@ -324,6 +350,7 @@ export async function runCampaign(id, { dryRun = false } = {}) {
       }
     }
 
+    skipNewlyBlocked(id)
     const remaining = db.prepare(`SELECT COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? AND status IN ('pending','processing')`).get(id).n
     const finalStatus = control.stop ? 'cancelled' : remaining ? 'paused' : 'completed'
     db.prepare(`UPDATE campaigns SET status = ?, finished_at = ?, last_error = ?, updated_at = ? WHERE id = ?`).run(
