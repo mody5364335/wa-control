@@ -232,6 +232,54 @@ export function isSendablePhone(phone) {
   return /^[1-9]\d{7,14}$/.test(String(phone || '').replace(/\D/g, ''))
 }
 
+/**
+ * How many digits a real number has for a calling code, as [min, max] on the whole international
+ * number. Length alone cannot separate a phone number from a WhatsApp LID: a LID is 14 to 16
+ * digits and looks exactly like one. The calling code can, because a number that starts with 20
+ * and runs to 15 digits is not an Egyptian number. Codes not listed here are treated as unknown
+ * and never rejected on length.
+ */
+const CALLING_CODE_LENGTHS = [
+  ['1', 11, 11], ['7', 11, 11], ['20', 12, 12], ['27', 11, 11], ['30', 12, 12], ['31', 11, 11],
+  ['32', 11, 11], ['33', 11, 11], ['34', 11, 11], ['36', 11, 11], ['39', 10, 13], ['40', 11, 11],
+  ['41', 11, 11], ['43', 12, 12], ['44', 12, 12], ['45', 10, 10], ['46', 11, 11], ['47', 10, 10],
+  ['48', 11, 11], ['49', 10, 13], ['51', 11, 11], ['52', 12, 12], ['53', 10, 10], ['54', 12, 12],
+  ['55', 12, 13], ['56', 11, 11], ['57', 11, 11], ['58', 12, 12], ['60', 11, 11], ['61', 11, 11],
+  ['62', 12, 13], ['63', 12, 12], ['64', 11, 11], ['65', 10, 10], ['66', 11, 11], ['81', 11, 11],
+  ['82', 12, 12], ['84', 11, 11], ['86', 13, 13], ['90', 12, 12], ['91', 12, 12], ['92', 12, 12],
+  ['93', 11, 11], ['94', 11, 11], ['95', 11, 11], ['98', 12, 12], ['212', 11, 11], ['213', 11, 11],
+  ['216', 10, 10], ['218', 11, 11], ['220', 10, 10], ['221', 11, 11], ['233', 11, 11],
+  ['234', 12, 12], ['249', 11, 11], ['251', 11, 11], ['254', 11, 11], ['255', 11, 11],
+  ['256', 11, 11], ['380', 12, 12], ['375', 12, 12], ['373', 10, 10], ['374', 10, 10],
+  ['880', 12, 12], ['886', 11, 11], ['852', 10, 10], ['855', 11, 11], ['856', 11, 11],
+  ['961', 10, 10], ['962', 11, 11], ['963', 11, 11], ['964', 12, 12], ['965', 10, 10],
+  ['966', 12, 12], ['967', 11, 11], ['968', 10, 10], ['970', 11, 11], ['971', 12, 12],
+  ['972', 11, 11], ['973', 10, 10], ['974', 10, 10], ['977', 12, 12], ['994', 11, 11],
+  ['995', 11, 11], ['996', 11, 11], ['998', 11, 11],
+]
+
+/**
+ * One digit of slack on each side of the real range, so a country whose numbering plan I got
+ * slightly wrong keeps its contacts. A LID is 14 to 16 digits, so the slack still catches one.
+ */
+const LENGTH_SLACK = 1
+
+/**
+ * True when a stored value could be a real phone number, false when it cannot be one.
+ * Unknown calling codes pass on length alone: a number from a country this table does not list is
+ * kept rather than guessed at.
+ */
+export function isPlausiblePhone(raw) {
+  const digits = String(raw ?? '').replace(/\D/g, '')
+  if (digits.length < 8 || digits.length > 15) return false
+  // Longest code first, so 971 (UAE) is not read as 97 (no such code).
+  const hit = [...CALLING_CODE_LENGTHS]
+    .sort((a, b) => b[0].length - a[0].length)
+    .find(([code]) => digits.startsWith(code))
+  if (!hit) return true
+  return digits.length >= hit[1] - LENGTH_SLACK && digits.length <= hit[2] + LENGTH_SLACK
+}
+
 export const jidFor = (phone) => `${String(phone || '').replace(/\D/g, '')}@s.whatsapp.net`
 export const phoneFromJid = (jid) => String(jid || '').split('@')[0].split(':')[0]
 
@@ -266,7 +314,7 @@ function groupsFor(contactId) {
     .all(contactId)
 }
 
-function shapeContact(row) {
+function shapeContact(row, tags, groups) {
   if (!row) return null
   return {
     id: row.id,
@@ -289,9 +337,45 @@ function shapeContact(row) {
         return {}
       }
     })(),
-    tags: tagsFor(row.id),
-    groups: groupsFor(row.id),
+    tags: tags || tagsFor(row.id),
+    groups: groups || groupsFor(row.id),
   }
+}
+
+/**
+ * Shape a whole page in five queries instead of two per row.
+ *
+ * Two per row is what killed the app on a big account: 5,000 contacts meant 10,000 statements,
+ * and on the phone's portable database engine that is a quarter of a minute of blocked work, so
+ * the heartbeat timed out and the whole app showed the error screen.
+ */
+function shapeContacts(rows) {
+  if (!rows.length) return []
+  const tagsBy = new Map()
+  const groupsBy = new Map()
+  for (let start = 0; start < rows.length; start += 400) {
+    const ids = rows.slice(start, start + 400).map((r) => r.id)
+    const marks = ids.map(() => '?').join(',')
+    for (const t of db
+      .prepare(
+        `SELECT ct.contact_id AS contactId, t.id, t.name FROM tags t JOIN contact_tags ct ON ct.tag_id = t.id
+         WHERE ct.contact_id IN (${marks}) ORDER BY t.name COLLATE NOCASE`,
+      )
+      .all(...ids)) {
+      if (!tagsBy.has(t.contactId)) tagsBy.set(t.contactId, [])
+      tagsBy.get(t.contactId).push({ id: t.id, name: t.name })
+    }
+    for (const g of db
+      .prepare(
+        `SELECT gm.contact_id AS contactId, g.id, g.name, g.vip FROM groups g JOIN group_members gm ON gm.group_id = g.id
+         WHERE gm.contact_id IN (${marks}) ORDER BY g.name`,
+      )
+      .all(...ids)) {
+      if (!groupsBy.has(g.contactId)) groupsBy.set(g.contactId, [])
+      groupsBy.get(g.contactId).push({ id: g.id, name: g.name, vip: !!g.vip })
+    }
+  }
+  return rows.map((row) => shapeContact(row, tagsBy.get(row.id) || [], groupsBy.get(row.id) || []))
 }
 
 /* -------------------------------------------------------------- contacts */
@@ -325,10 +409,20 @@ function contactWhere({ q = '', groupId = null, tagId = null, dnc = null } = {})
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params }
 }
 
+/** The most rows one request may ask for. A page the phone can draw, not the whole account. */
+export const CONTACTS_PAGE_MAX = 200
+
+/** Just the ids of every matching contact, so "select all" never has to load the rows. */
+export function contactIds({ q = '', sort = 'name', groupId = null, tagId = null, dnc = null } = {}) {
+  const filter = contactWhere({ q, groupId, tagId, dnc })
+  const order = SORTS[sort] || SORTS.name
+  return db.prepare(`SELECT c.id FROM contacts c ${filter.sql} ORDER BY ${order}`).all(...filter.params).map((r) => r.id)
+}
+
 export function contactsList({ q = '', sort = 'newest', groupId = null, tagId = null, dnc = null, page = 1, limit = 50 } = {}) {
   const filter = contactWhere({ q, groupId, tagId, dnc })
   const order = SORTS[sort] || SORTS.newest
-  const size = Math.min(Math.max(Number(limit) || 50, 1), 5000)
+  const size = Math.min(Math.max(Number(limit) || 50, 1), CONTACTS_PAGE_MAX)
   const offset = (Math.max(Number(page) || 1, 1) - 1) * size
 
   const total = db.prepare(`SELECT COUNT(*) AS n FROM contacts c ${filter.sql}`).get(...filter.params).n
@@ -336,14 +430,14 @@ export function contactsList({ q = '', sort = 'newest', groupId = null, tagId = 
     .prepare(`SELECT c.* FROM contacts c ${filter.sql} ORDER BY ${order} LIMIT ? OFFSET ?`)
     .all(...filter.params, size, offset)
 
-  return { total, page: Number(page) || 1, limit: size, contacts: rows.map(shapeContact) }
+  return { total, page: Number(page) || 1, limit: size, contacts: shapeContacts(rows) }
 }
 
 /** Every matching contact, for export. No paging: an export that silently stops at 500 is wrong. */
 export function contactsAll({ q = '', sort = 'name', groupId = null, tagId = null, dnc = null } = {}) {
   const filter = contactWhere({ q, groupId, tagId, dnc })
   const order = SORTS[sort] || SORTS.name
-  return db.prepare(`SELECT c.* FROM contacts c ${filter.sql} ORDER BY ${order}`).all(...filter.params).map(shapeContact)
+  return shapeContacts(db.prepare(`SELECT c.* FROM contacts c ${filter.sql} ORDER BY ${order}`).all(...filter.params))
 }
 
 export function contactGet(id) {
@@ -420,6 +514,50 @@ export function contactDelete(id) {
   const info = db.prepare('DELETE FROM contacts WHERE id = ?').run(id)
   logActivity('contact.delete', `${id}`)
   return info.changes > 0
+}
+
+/** Delete a chosen set in one transaction. Returns how many rows actually went. */
+export function contactDeleteMany(ids = []) {
+  const clean = [...new Set(ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))]
+  if (!clean.length) return { removed: 0 }
+  let removed = 0
+  db.exec('BEGIN')
+  try {
+    // One statement per few hundred rows, not per row: the phone's engine charges for each call.
+    for (let start = 0; start < clean.length; start += 400) {
+      const chunk = clean.slice(start, start + 400)
+      const marks = chunk.map(() => '?').join(',')
+      removed += db.prepare(`DELETE FROM contacts WHERE id IN (${marks})`).run(...chunk).changes
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+  logActivity('contact.delete', `${removed} من ${clean.length}`)
+  return { removed }
+}
+
+/** Contacts that came from WhatsApp but do not hold a number a phone could have. */
+export function invalidWhatsAppContacts() {
+  if (!isOpen()) return []
+  return db
+    .prepare("SELECT id, phone, name FROM contacts WHERE source = 'whatsapp'")
+    .all()
+    .filter((row) => !isPlausiblePhone(row.phone))
+}
+
+/**
+ * Removes those rows. Only contacts that arrived from WhatsApp are considered, so a number typed
+ * in by hand is never touched, and only ones that cannot be a phone number are removed.
+ */
+export function purgeInvalidWhatsAppContacts() {
+  if (!isOpen()) return { removed: 0 }
+  const rows = invalidWhatsAppContacts()
+  const del = db.prepare('DELETE FROM contacts WHERE id = ?')
+  for (const row of rows) del.run(row.id)
+  if (rows.length) logActivity('contact.purge', `${rows.length}`)
+  return { removed: rows.length }
 }
 
 export function setTags(contactId, tags = []) {
@@ -648,17 +786,29 @@ export function settingsSave(patch = {}) {
 
 /** Contacts pushed by the WhatsApp client. Never overwrites a name he set himself. */
 export function upsertWhatsAppContacts(list = []) {
-  if (!isOpen()) return 0
+  if (!isOpen()) return { added: 0, skipped: 0 }
   let changed = 0
+  let skipped = 0
   const ts = now()
   for (const c of list) {
     if (!c) continue
     const rawId = c.id || c.jid
     if (!rawId) continue
-    const jid = c.jid || (String(rawId).endsWith('@s.whatsapp.net') || String(rawId).endsWith('@g.us') ? rawId : null)
-    if (!jid || String(jid).endsWith('@g.us')) continue
+    // Only a phone address is a contact. WhatsApp also hands out lid, newsletter, broadcast and
+    // group addresses; a lid is a 14 to 16 digit identifier that looks exactly like a phone
+    // number and used to land in the list as one. Anything that is not a user address is skipped,
+    // not stored.
+    const candidate = String(c.jid || c.phoneNumber || rawId)
+    const jid = candidate.includes('@') ? candidate : `${candidate.replace(/\D/g, '')}@s.whatsapp.net`
+    if (!jid.endsWith('@s.whatsapp.net')) {
+      skipped += 1
+      continue
+    }
     const phone = phoneFromJid(jid)
-    if (!phone) continue
+    if (!phone || !isPlausiblePhone(phone)) {
+      skipped += 1
+      continue
+    }
     const existing = db.prepare('SELECT id, name FROM contacts WHERE phone = ?').get(phone)
     if (existing) {
       const nextName = c.name || c.notify || ''
@@ -676,7 +826,7 @@ export function upsertWhatsAppContacts(list = []) {
     )
     changed += 1
   }
-  return changed
+  return { added: changed, skipped }
 }
 
 /* -------------------------------------------------------------- dashboard */
