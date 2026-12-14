@@ -227,6 +227,25 @@ const STATUS_TEXT = {
   'logged-out': ['خارج الجهاز', 'is-off'],
 }
 
+/** The open number, with a way to switch, on the screens he starts from. */
+function renderAccountLine() {
+  const a = (state.accounts || []).find((x) => x.id === state.active)
+  const html = a
+    ? `<button class="account-line" data-act="accounts">
+        <span class="avatar-sm">${esc(a.number ? a.number.slice(-2) : (a.label || '؟').trim().charAt(0))}</span>
+        <span class="account-line-body">
+          <span class="item-title">${esc(a.label)}</span>
+          <span class="item-sub">${a.number ? `+${esc(a.number)}` : 'الرقم لسه مش معروف'}</span>
+        </span>
+        <span class="account-line-action">تبديل</span>
+      </button>`
+    : ''
+  for (const sel of ['#contacts-account', '#dash-account']) {
+    const el = $(sel)
+    if (el) el.innerHTML = html
+  }
+}
+
 function renderStatus() {
   const s = state.status || {}
   const [label, cls] = STATUS_TEXT[s.status] || STATUS_TEXT.idle
@@ -263,6 +282,7 @@ async function refreshState() {
     state.accounts = data.accounts || []
     state.active = data.active || null
     renderStatus()
+    renderAccountLine()
     applySettings()
     if (state.view === 'none' && state.active) switchView('dashboard')
     if (state.view !== 'none' && !state.active) switchView('none')
@@ -368,6 +388,7 @@ async function openAccount(id) {
 /* --------------------------------------------------------------- dashboard */
 
 async function loadDashboard() {
+  renderAccountLine()
   try {
     const data = await api('/api/dashboard')
     const c = data.campaigns || {}
@@ -430,6 +451,7 @@ function contactQuery(extra = {}) {
 }
 
 async function loadContacts() {
+  renderAccountLine()
   const params = contactQuery({ page: state.page, limit: state.limit })
   try {
     const data = await api(`/api/contacts?${params}`)
@@ -1023,6 +1045,21 @@ const LOG_STATUS = {
 }
 const logStatusLabel = (status) => (LOG_STATUS[status] || [status, ''])[0]
 
+/** Today, the last week, the last month, or the two dates he picks. */
+function logRange() {
+  const preset = $('#log-range') ? $('#log-range').value : ''
+  const day = (offset) => {
+    const d = new Date()
+    d.setDate(d.getDate() - offset)
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+  }
+  if (preset === 'today') return { from: day(0), to: day(0) }
+  if (preset === '7') return { from: day(6), to: day(0) }
+  if (preset === '30') return { from: day(29), to: day(0) }
+  if (preset === 'custom') return { from: $('#log-from').value, to: $('#log-to').value }
+  return { from: '', to: '' }
+}
+
 function fillCampaignFilter(campaigns) {
   const select = $('#log-campaign')
   if (!select) return
@@ -1049,8 +1086,9 @@ async function loadLog() {
     limit: 50,
   })
   if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
-  if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
-  if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+  const range = logRange()
+  if (range.from) params.set('from', `${range.from}T00:00:00`)
+  if (range.to) params.set('to', `${range.to}T23:59:59`)
 
   try {
     const data = await api(`/api/log?${params}`)
@@ -1651,8 +1689,9 @@ document.addEventListener('click', async (event) => {
     if (act === 'export-log') {
       const params = new URLSearchParams({ q: $('#log-search').value.trim(), status: $('#log-status').value })
       if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
-      if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
-      if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+      const range = logRange()
+      if (range.from) params.set('from', `${range.from}T00:00:00`)
+      if (range.to) params.set('to', `${range.to}T23:59:59`)
       openSheet(
         sheetShell({
           title: 'تصدير السجل',
@@ -1790,6 +1829,11 @@ $('#log-search').addEventListener('input', () => {
   state.logPage = 1
   clearTimeout(window.__logTimer)
   window.__logTimer = setTimeout(loadLog, 250)
+})
+$('#log-range').addEventListener('change', () => {
+  $('#log-custom').hidden = $('#log-range').value !== 'custom'
+  state.logPage = 1
+  loadLog()
 })
 ;['#log-status', '#log-campaign', '#log-from', '#log-to'].forEach((sel) => {
   $(sel).addEventListener('change', () => {
