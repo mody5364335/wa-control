@@ -7,7 +7,10 @@ extern NSString *WALogFilePath(void);
 extern void WALog(NSString *format, ...);
 
 static NSString *const kLocalURL = @"http://127.0.0.1:3000/";
-static NSString *const kStateURL = @"http://127.0.0.1:3000/api/state";
+// The heartbeat asks /api/ping, which touches neither the database nor WhatsApp. Probing a real
+// endpoint made a busy server look like a dead one: one heavy contacts request blocked the loop for
+// long enough to fail three probes, and the panel covered a server that was working.
+static NSString *const kStateURL = @"http://127.0.0.1:3000/api/ping";
 static const NSInteger kMaxAttempts = 40;
 static const NSTimeInterval kHeartbeatInterval = 5.0;
 static const NSInteger kFailuresBeforeError = 3;
