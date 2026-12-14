@@ -7,10 +7,15 @@ import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import * as wa from './whatsapp.js'
 import * as sender from './broadcast.js'
+import * as accounts from './accounts.js'
 import {
   DATA_DIR,
+  ENGINE,
   db,
+  isOpen as dbIsOpen,
+  databaseFile,
   contactsList,
+  contactsAll,
   contactGet,
   contactCreate,
   contactUpdate,
@@ -37,6 +42,8 @@ import {
   campaignStats,
   sendLog,
   sendLogAll,
+  logSummary,
+  sentToday,
   backupTo,
   migrateLegacyJson,
   logActivity,
@@ -46,6 +53,10 @@ import {
 import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
+
+export const VERSION = '1.0.8'
+export const BUILD = '9'
+const CREDITS = { name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
 const APP_DIR = (() => {
@@ -89,8 +100,17 @@ const MAX_SHEET_BYTES = 12 * 1024 * 1024
 
 fs.mkdirSync(DATA_DIR, { recursive: true })
 
-const migration = migrateLegacyJson()
-if (migration.migrated) console.log(`  Migrated old JSON data: ${migration.contacts} contacts, ${migration.groups} groups.`)
+/* ---------------------------------------------------------------- startup */
+
+// 1.0.7 kept one database and one session; that becomes the first account so an upgrade loses
+// nothing. Then the account that was open last time is reopened, so the app comes back to the
+// same number after a restart.
+const legacy = accounts.migrateLegacySingleAccount()
+const reopened = accounts.restoreActive()
+if (reopened) {
+  const migrated = migrateLegacyJson()
+  if (migrated.migrated) console.log(`  Migrated old JSON data: ${migrated.contacts} contacts, ${migrated.groups} groups.`)
+}
 
 const app = express()
 
@@ -252,7 +272,7 @@ app.get('/api/diag', async (req, res) => {
   const number = typeof req.query.number === 'string' && req.query.number.trim() ? req.query.number : null
   let whatsapp
   try {
-    whatsapp = await wa.diagnostics({ number })
+    whatsapp = number && !accounts.activeAccountId() ? { error: 'no account open' } : await wa.diagnostics({ number })
   } catch (err) {
     whatsapp = { error: String(err?.message || err) }
   }
@@ -265,6 +285,8 @@ app.get('/api/diag', async (req, res) => {
     pid: process.pid,
     uptimeSec: Math.round(process.uptime()),
     now: new Date().toISOString(),
+    version: VERSION,
+    account: accounts.activeAccountId(),
     query: req.query || {},
     whatsapp,
   })
@@ -279,11 +301,13 @@ const UI_FILES = {
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 }
 // Read once at boot and serve from memory: works the same from disk and from a packaged executable.
-const UI_BODY = Object.fromEntries(
-  Object.entries(UI_FILES).map(([route, [file, type]]) => [route, [readUiFile(file), type]]),
-)
+const UI_BODY = Object.fromEntries(Object.entries(UI_FILES).map(([route, [file, type]]) => [route, [readUiFile(file), type]]))
 for (const [route, [body, type]] of Object.entries(UI_BODY)) {
-  app.get(route, (req, res) => res.set('Content-Type', type).send(body))
+  app.get(route, (req, res) => {
+    res.set('Content-Type', type)
+    res.set('Cache-Control', 'no-cache')
+    res.send(body)
+  })
 }
 
 /* ------------------------------------------------------------------ utils */
@@ -332,9 +356,7 @@ function resolveTarget(target = {}) {
   } else {
     const ids = (Array.isArray(target.ids) ? target.ids : []).map(Number).filter(Boolean)
     if (ids.length) {
-      rows = db
-        .prepare(`SELECT * FROM contacts WHERE id IN (${ids.map(() => '?').join(',')}) AND dnc = 0`)
-        .all(...ids)
+      rows = db.prepare(`SELECT * FROM contacts WHERE id IN (${ids.map(() => '?').join(',')}) AND dnc = 0`).all(...ids)
     }
   }
 
@@ -357,27 +379,122 @@ function resolveTarget(target = {}) {
   }))
 }
 
-/* ------------------------------------------------------------------ state */
+/* --------------------------------------------------------------- accounts */
 
-app.get('/api/state', (req, res) => {
-  const counts = db
-    .prepare(
-      `SELECT (SELECT COUNT(*) FROM contacts) AS contacts, (SELECT COUNT(*) FROM groups) AS groups,
-              (SELECT COUNT(*) FROM templates) AS templates`,
-    )
-    .get()
+function accountPayload() {
+  return {
+    accounts: accounts.accountsList(),
+    active: accounts.activeAccountId(),
+  }
+}
+
+app.get('/api/accounts', (req, res) => res.json(accountPayload()))
+
+app.post('/api/accounts', (req, res) => {
+  const account = accounts.accountCreate({ label: req.body?.label })
+  res.json({ account, ...accountPayload() })
+})
+
+app.patch('/api/accounts/:id', (req, res) => {
+  const account = accounts.accountUpdate(req.params.id, { label: req.body?.label })
+  res.json({ account, ...accountPayload() })
+})
+
+app.delete('/api/accounts/:id', (req, res) => {
+  const id = req.params.id
+  if (id === accounts.activeAccountId()) {
+    wa.disconnect()
+    camp.stopScheduler()
+  }
+  const deleted = accounts.accountDelete(id)
+  if (id === accounts.activeAccountId() || !accounts.activeAccountId()) {
+    // nothing open any more
+  }
+  res.json({ deleted, ...accountPayload() })
+})
+
+// Opening a number switches everything: database, session, connection. The old number is closed
+// first, so its data can never be shown under another number's name.
+app.post('/api/accounts/:id/open', wrap(async (req, res) => {
+  const id = req.params.id
+  if (accounts.activeAccountId() === id && dbIsOpen()) return res.json({ ...accountPayload(), ...wa.snapshot() })
+  wa.disconnect()
+  sender.stop()
+  camp.stopScheduler()
+  accounts.openAccount(id)
+  camp.recoverInterrupted()
+  camp.startScheduler()
+  res.json({ ...accountPayload(), ...wa.snapshot(), hasSession: wa.hasSession() })
+  // Connecting after the response: a QR scan takes as long as it takes, and the page watches the
+  // event stream for the code.
+  wa.connect().catch((err) => console.error('could not start WhatsApp:', err?.message || err))
+}))
+
+app.post('/api/accounts/close', (req, res) => {
+  wa.disconnect()
+  sender.stop()
+  camp.stopScheduler()
+  accounts.closeAccount()
+  res.json({ ...accountPayload(), status: 'idle' })
+})
+
+app.get('/api/about', (req, res) => {
   res.json({
-    ...wa.snapshot(),
-    hasSession: wa.hasSession(),
-    settings: settingsGet(),
-    protected: !!PASSWORD,
-    counts,
-    send: sender.summary(),
+    version: VERSION,
+    build: BUILD,
+    credits: CREDITS,
+    engine: ENGINE,
+    node: process.version,
+    dataDir: DATA_DIR,
+    database: databaseFile() ? path.basename(databaseFile()) : null,
   })
 })
 
+/* ------------------------------------------------------- account guard */
+
+// Everything below needs an open account: with none, the panel is deliberately empty, and a
+// route that quietly answered with zero rows would look like an account whose data was lost.
+const needsAccount = (req, res, next) => {
+  if (!accounts.activeAccountId() || !dbIsOpen()) {
+    return res.status(409).json({ error: 'مفيش حساب مفتوح. افتح رقم من شاشة الحساب.', code: 'no-account' })
+  }
+  next()
+}
+app.use('/api', (req, res, next) => {
+  if (
+    req.path === '/state' ||
+    req.path === '/about' ||
+    req.path === '/events' ||
+    req.path === '/diag' ||
+    req.path.startsWith('/accounts')
+  ) {
+    return next()
+  }
+  return needsAccount(req, res, next)
+})
+
+/* ------------------------------------------------------------------ state */
+
+app.get('/api/state', (req, res) => {
+  const active = accounts.activeAccountId()
+  const base = {
+    ...wa.snapshot(),
+    ...accountPayload(),
+    version: VERSION,
+    credits: CREDITS,
+    protected: !!PASSWORD,
+  }
+  if (!active || !dbIsOpen()) {
+    return res.json({ ...base, status: 'idle', hasSession: false, counts: { contacts: 0, groups: 0, templates: 0 }, settings: {}, send: sender.summary() })
+  }
+  const counts = db
+    .prepare(`SELECT (SELECT COUNT(*) FROM contacts) AS contacts, (SELECT COUNT(*) FROM groups) AS groups, (SELECT COUNT(*) FROM templates) AS templates`)
+    .get()
+  res.json({ ...base, hasSession: wa.hasSession(), settings: settingsGet(), counts, send: sender.summary() })
+})
+
 app.get('/api/dashboard', (req, res) => {
-  res.json({ ...dashboard(), campaigns: campaignStats(), send: sender.summary() })
+  res.json({ ...dashboard(), campaigns: campaignStats(), send: sender.summary(), log: logSummary(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } })
 })
 
 app.post('/api/connect', wrap(async (req, res) => res.json(await wa.connect())))
@@ -406,7 +523,6 @@ app.get('/api/contacts', (req, res) => {
       sort: req.query.sort || 'newest',
       groupId: req.query.group ? Number(req.query.group) : null,
       tagId: req.query.tag ? Number(req.query.tag) : null,
-      consent: req.query.consent === '1' ? true : req.query.consent === '0' ? false : null,
       dnc: req.query.dnc === '1' ? true : req.query.dnc === '0' ? false : null,
       page: Number(req.query.page) || 1,
       limit: Number(req.query.limit) || 50,
@@ -421,10 +537,7 @@ app.get('/api/contacts/:id', (req, res) => {
   res.json({ contact })
 })
 app.patch('/api/contacts/:id', wrap(async (req, res) => res.json({ contact: contactUpdate(Number(req.params.id), req.body || {}) })))
-app.delete('/api/contacts/:id', (req, res) => {
-  const deleted = contactDelete(Number(req.params.id))
-  res.json({ deleted })
-})
+app.delete('/api/contacts/:id', (req, res) => res.json({ deleted: contactDelete(Number(req.params.id)) }))
 
 app.get('/api/duplicates', (req, res) => res.json({ groups: duplicates() }))
 
@@ -448,6 +561,77 @@ app.post('/api/contacts/:id/merge', wrap(async (req, res) => {
 }))
 
 app.get('/api/tags', (req, res) => res.json({ tags: tagsAll() }))
+
+/* ---------------------------------------------------------------- exports */
+
+const CONTACT_COLUMNS = [
+  ['الاسم', (c) => c.name],
+  ['الرقم', (c) => `+${c.phone}`],
+  ['الرقم البديل', (c) => c.altPhone],
+  ['الوسوم', (c) => (c.tags || []).map((t) => t.name).join(' · ')],
+  ['المجموعات', (c) => (c.groups || []).map((g) => g.name).join(' · ')],
+  ['ممنوع من الرسائل', (c) => (c.dnc ? 'نعم' : 'لا')],
+  ['المصدر', (c) => c.source],
+  ['ملاحظات', (c) => c.notes],
+  ['أضيف في', (c) => c.createdAt],
+]
+
+const TEMPLATE_COLUMNS = [
+  ['الاسم', (t) => t.name],
+  ['النص', (t) => t.body],
+  ['آخر تعديل', (t) => t.updated_at],
+]
+
+function csvOf(columns, rows) {
+  const esc = (cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`
+  return [columns.map(([h]) => esc(h)), ...rows.map((row) => columns.map(([, pick]) => esc(pick(row))))]
+    .map((line) => line.join(','))
+    .join('\r\n')
+}
+
+async function sendTable(res, { filename, columns, rows, format }) {
+  if (format === 'xlsx') {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('data')
+    ws.addRow(columns.map(([h]) => h))
+    rows.forEach((row) => ws.addRow(columns.map(([, pick]) => pick(row))))
+    ws.getRow(1).font = { bold: true }
+    ws.columns.forEach((col) => {
+      col.width = 24
+    })
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.set('Content-Disposition', `attachment; filename="${filename}.xlsx"`)
+    await wb.xlsx.write(res)
+    return res.end()
+  }
+  if (format === 'json') {
+    const body = rows.map((row) => Object.fromEntries(columns.map(([header, pick]) => [header, pick(row)])))
+    res.set('Content-Type', 'application/json; charset=utf-8')
+    res.set('Content-Disposition', `attachment; filename="${filename}.json"`)
+    return res.send(JSON.stringify({ exportedAt: new Date().toISOString(), count: body.length, rows: body }, null, 2))
+  }
+  res.set('Content-Type', 'text/csv; charset=utf-8')
+  res.set('Content-Disposition', `attachment; filename="${filename}.csv"`)
+  res.send(`\ufeff${csvOf(columns, rows)}`)
+}
+
+const exportFilters = (req) => ({
+  q: req.query.q || '',
+  sort: req.query.sort || 'name',
+  groupId: req.query.group ? Number(req.query.group) : null,
+  tagId: req.query.tag ? Number(req.query.tag) : null,
+  dnc: req.query.dnc === '1' ? true : req.query.dnc === '0' ? false : null,
+})
+
+app.get('/api/contacts/export', wrap(async (req, res) => {
+  const rows = contactsAll(exportFilters(req))
+  await sendTable(res, { filename: `contacts-${Date.now()}`, columns: CONTACT_COLUMNS, rows, format: String(req.query.format || 'csv').toLowerCase() })
+}))
+
+app.get('/api/templates/export', wrap(async (req, res) => {
+  const rows = templatesAll()
+  await sendTable(res, { filename: `templates-${Date.now()}`, columns: TEMPLATE_COLUMNS, rows, format: String(req.query.format || 'csv').toLowerCase() })
+}))
 
 /* ----------------------------------------------------------------- import */
 
@@ -503,8 +687,7 @@ app.patch('/api/groups/:id', (req, res) => {
 app.post('/api/groups/:id/tag', (req, res) => {
   const tag = String(req.body?.tag || '').trim()
   if (!tag) return res.status(400).json({ error: 'اكتب الوسم.' })
-  const tagged = tagGroupMembers(Number(req.params.id), tag)
-  res.json({ tagged })
+  res.json({ tagged: tagGroupMembers(Number(req.params.id), tag) })
 })
 
 app.post('/api/groups/:id/move', (req, res) => {
@@ -517,7 +700,7 @@ app.post('/api/groups/:id/move', (req, res) => {
 
 app.delete('/api/groups/:id', (req, res) => res.json({ deleted: groupDelete(Number(req.params.id)) }))
 app.post('/api/groups/:id/members', (req, res) => {
-  const group = groupAddMembers(Number(req.params.id), (req.body?.ids || []).map(Number))
+  groupAddMembers(Number(req.params.id), (req.body?.ids || []).map(Number))
   res.json({ group: groupGet(Number(req.params.id)) })
 })
 app.delete('/api/groups/:id/members', (req, res) => {
@@ -542,30 +725,41 @@ app.delete('/api/templates/:id', (req, res) => res.json({ deleted: templateDelet
 
 /* --------------------------------------------------------------- settings */
 
-app.get('/api/settings', (req, res) => res.json({ settings: settingsGet() }))
+app.get('/api/settings', (req, res) => res.json({ settings: settingsGet(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } }))
 app.post('/api/settings', (req, res) => res.json({ settings: settingsSave(req.body || {}) }))
 
 /* ---------------------------------------------------------------- preview */
 
-app.post('/api/preview', (req, res) => {
-  const { message = '', target = {} } = req.body || {}
+function previewPayload(body = {}) {
+  const { message = '', target = {}, batchSize, batchPauseSec, delayMin, delayMax, dryRun = false } = body
   const recipients = resolveTarget(target)
   const sample = recipients.slice(0, 20).map((r) => {
     const { text, missing } = sender.renderMessage(message, r)
-    return { id: r.id, name: r.name, number: r.number, text, missing }
+    return { id: r.id, name: r.name, number: r.number, text, missing, invalid: r.invalid }
   })
   const missingFields = [...new Set(sample.flatMap((s) => s.missing))]
   const s = settingsGet()
-  const batchSize = Math.max(1, Math.min(Number(req.body?.batchSize) || s.batchSize, 100))
-  res.json({
+  const size = Math.max(1, Math.min(Number(batchSize) || s.batchSize, 100))
+  const readiness = camp.readiness({
+    recipients: recipients.map((r) => ({ phone: r.number })),
+    batchSize: size,
+    batchPauseSec: batchPauseSec ?? s.batchPauseSec,
+    delayMin: delayMin ?? s.delayMin,
+    delayMax: delayMax ?? s.delayMax,
+    dryRun: !!dryRun,
+  })
+  return {
     total: recipients.length,
-    batchSize,
-    batchCount: Math.ceil(recipients.length / batchSize) || 0,
+    batchSize: size,
+    batchCount: Math.ceil(recipients.length / size) || 0,
     sample,
     missingFields,
     placeholders: sender.findPlaceholders(message),
-  })
-})
+    readiness,
+  }
+}
+
+app.post('/api/preview', (req, res) => res.json(previewPayload(req.body || {})))
 
 /* ------------------------------------------------------------------- send */
 
@@ -576,6 +770,20 @@ app.post('/api/send', wrap(async (req, res) => {
   }
   const s = settingsGet()
   const recipients = resolveTarget(target)
+  if (!dryRun) {
+    const check = camp.readiness({
+      recipients: recipients.map((r) => ({ phone: r.number })),
+      batchSize: batchSize ?? s.batchSize,
+      batchPauseSec: batchPauseSec ?? s.batchPauseSec,
+      delayMin: delayMin ?? s.delayMin,
+      delayMax: delayMax ?? s.delayMax,
+    })
+    if (!check.ok) {
+      const err = new Error(check.blocking.map((b) => b.text).join(' '))
+      err.statusCode = 409
+      throw err
+    }
+  }
   res.json(
     await sender.start({
       recipients,
@@ -617,7 +825,7 @@ app.post('/api/campaigns', (req, res) => {
     status: scheduledAt ? 'scheduled' : 'draft',
   })
   if (!saveDraft && !scheduledAt) {
-    camp.runCampaign(campaign.id).catch((err) => console.error('campaign start failed:', err?.message || err))
+    camp.startCampaign(campaign.id).catch((err) => console.error('campaign start failed:', err?.message || err))
   }
   res.json({ campaign: camp.campaignGet(campaign.id) })
 })
@@ -626,6 +834,22 @@ app.get('/api/campaigns/:id', (req, res) => {
   const campaign = camp.campaignGet(Number(req.params.id))
   if (!campaign) return res.status(404).json({ error: 'الحملة مش موجودة.' })
   res.json({ campaign, recipients: camp.campaignRecipients(Number(req.params.id), { status: req.query.status || '', q: req.query.q || '' }) })
+})
+
+app.get('/api/campaigns/:id/preflight', (req, res) => {
+  const campaign = camp.campaignGet(Number(req.params.id))
+  if (!campaign) return res.status(404).json({ error: 'الحملة مش موجودة.' })
+  const pending = db.prepare(`SELECT phone FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending'`).all(campaign.id)
+  res.json({
+    readiness: camp.readiness({
+      recipients: pending,
+      campaignId: campaign.id,
+      batchSize: campaign.batch_size,
+      batchPauseSec: campaign.batch_pause_sec,
+      delayMin: campaign.delay_min,
+      delayMax: campaign.delay_max,
+    }),
+  })
 })
 
 app.patch('/api/campaigns/:id', (req, res) => {
@@ -646,10 +870,7 @@ app.post('/api/campaigns/:id/recipients', (req, res) => {
 })
 
 app.post('/api/campaigns/:id/start', wrap(async (req, res) => {
-  const id = Number(req.params.id)
-  const dryRun = !!req.body?.dryRun
-  const result = await camp.runCampaign(id, { dryRun })
-  res.json(result)
+  res.json(await camp.startCampaign(Number(req.params.id), { dryRun: !!req.body?.dryRun }))
 }))
 
 app.post('/api/campaigns/:id/pause', (req, res) => res.json({ campaign: camp.pauseCampaign(Number(req.params.id)) }))
@@ -659,8 +880,8 @@ app.post('/api/campaigns/:id/retry', (req, res) => res.json({ ...camp.retryFaile
 /* ---------------------------------------------------------------- send log */
 
 app.get('/api/log', (req, res) => {
-  res.json(
-    sendLog({
+  res.json({
+    ...sendLog({
       q: req.query.q || '',
       status: req.query.status || '',
       campaignId: req.query.campaign ? Number(req.query.campaign) : null,
@@ -669,11 +890,24 @@ app.get('/api/log', (req, res) => {
       page: Number(req.query.page) || 1,
       limit: Number(req.query.limit) || 100,
     }),
-  )
+    summary: logSummary(),
+  })
 })
 
+const LOG_COLUMNS = [
+  ['المستلم', (r) => r.name],
+  ['الرقم', (r) => `+${r.phone}`],
+  ['الحملة', (r) => r.campaign_name || ''],
+  ['الحالة', (r) => r.status],
+  ['المحاولات', (r) => r.attempts],
+  ['السبب', (r) => r.error || ''],
+  ['معرف العملية', (r) => r.op_id],
+  ['وقت الإرسال', (r) => r.sent_at || ''],
+  ['آخر تحديث', (r) => r.updated_at],
+  ['النص المرسل', (r) => r.rendered || ''],
+]
+
 app.get('/api/log/export', wrap(async (req, res) => {
-  const format = String(req.query.format || 'csv').toLowerCase()
   const { rows } = sendLogAll({
     q: req.query.q || '',
     status: req.query.status || '',
@@ -681,30 +915,7 @@ app.get('/api/log/export', wrap(async (req, res) => {
     from: req.query.from || '',
     to: req.query.to || '',
   })
-  const header = ['المستلم', 'الرقم', 'الحملة', 'الحالة', 'المحاولات', 'السبب', 'معرف العملية', 'وقت آخر تحديث', 'وقت الإرسال', 'النص المرسل']
-  const body = rows.map((r) => [r.name, r.phone, r.campaign_name || '', r.status, r.attempts, r.error || '', r.op_id, r.updated_at, r.sent_at || '', r.rendered || ''])
-
-  if (format === 'xlsx') {
-    const wb = new ExcelJS.Workbook()
-    const ws = wb.addWorksheet('send-log')
-    ws.addRow(header)
-    body.forEach((row) => ws.addRow(row))
-    ws.getRow(1).font = { bold: true }
-    ws.columns.forEach((col) => {
-      col.width = 22
-    })
-    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.set('Content-Disposition', `attachment; filename="send-log-${Date.now()}.xlsx"`)
-    await wb.xlsx.write(res)
-    return res.end()
-  }
-
-  const csv = [header, ...body]
-    .map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
-    .join('\r\n')
-  res.set('Content-Type', 'text/csv; charset=utf-8')
-  res.set('Content-Disposition', `attachment; filename="send-log-${Date.now()}.csv"`)
-  res.send(`\ufeff${csv}`)
+  await sendTable(res, { filename: `send-log-${Date.now()}`, columns: LOG_COLUMNS, rows, format: String(req.query.format || 'csv').toLowerCase() })
 }))
 
 /* ------------------------------------------------------------ backup */
@@ -723,9 +934,9 @@ app.post('/api/restore', wrap(async (req, res) => {
   if (buffer.subarray(0, 15).toString('utf8') !== 'SQLite format 3') {
     throw Object.assign(new Error('الملف مش قاعدة بيانات SQLite.'), { statusCode: 400 })
   }
-  const incoming = path.join(DATA_DIR, 'wa-control.db.incoming')
+  const incoming = `${databaseFile()}.incoming`
   fs.writeFileSync(incoming, buffer)
-  res.json({ ok: true, restartRequired: true, message: 'النسخة اتحفظت. اقفل الأداة وشغّلها تاني عشان تتفعّل.' })
+  res.json({ ok: true, restartRequired: true, message: 'النسخة اتحفظت للحساب ده. اقفل الأداة وشغّلها تاني عشان تتفعّل.' })
 }))
 
 /* -------------------------------------------------------------------- SSE */
@@ -755,7 +966,7 @@ app.use((err, req, res, next) => {
     // Nothing can be sent now, but the request must at least be closed rather than left hanging.
     return res.end()
   }
-  res.status(status).json({ error: String((err && err.message) || err) })
+  res.status(status).json({ error: String((err && err.message) || err), blocking: err.blocking || undefined, code: err.code })
 })
 
 // Last line of defence: a throw from a callback outside the promise chain would otherwise take the
@@ -767,19 +978,24 @@ process.on('unhandledRejection', (err) => {
   console.error(`[fatal] unhandled rejection: ${err && err.stack ? err.stack : err}`)
 })
 
-const recovered = camp.recoverInterrupted()
-if (recovered.interrupted) console.log(`  ${recovered.interrupted} interrupted sends marked failed (never re-sent automatically).`)
-camp.startScheduler()
+if (dbIsOpen()) {
+  const recovered = camp.recoverInterrupted()
+  if (recovered.interrupted) console.log(`  ${recovered.interrupted} interrupted sends marked failed (never re-sent automatically).`)
+  camp.startScheduler()
+}
 
 // Local-first: the panel answers on this machine only. Set HOST=0.0.0.0 to expose it on a
 // server (behind HTTPS and APP_PASSWORD).
 const HOST = process.env.HOST || '127.0.0.1'
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`\n  WA Control:  http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`)
+  console.log(`\n  WA Control ${VERSION}:  http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`)
   console.log(PASSWORD ? '  Password protection is ON.' : '  No password set (local use).')
-  console.log(`  Database: ${path.join(DATA_DIR, 'wa-control.db')}\n`)
-  wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
+  console.log(`  Data folder: ${DATA_DIR}`)
+  if (legacy.migrated) console.log('  Existing data was moved into the first account.')
+  if (reopened) console.log(`  Reopened account ${reopened.id}${reopened.number ? ` (+${reopened.number})` : ''}.`)
+  console.log('')
+  if (reopened) wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
 })
 
 // WebKit pools connections and reuses them. Under jitless a single query can hold the loop for
