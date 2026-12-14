@@ -566,3 +566,10 @@ details.adv > #readiness { padding-bottom: 14px; }
   padding-bottom: 1px; direction: ltr;
 }
 .credit-ig:active { color: var(--accent); border-color: var(--accent); }
+
+/* brand mark */
+:root { --sky: #57AEE6; --navy: #0F1C33; }
+.mark { background: var(--sky); color: var(--navy); }
+.mark svg, .credit-mark svg, .empty-mark svg { width: 70%; height: 70%; display: block; }
+.credit-mark { background: var(--sky); color: var(--navy); }
+.empty-mark { background: var(--sky); color: var(--navy); display: grid; place-items: center; }
