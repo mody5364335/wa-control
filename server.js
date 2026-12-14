@@ -54,9 +54,9 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.8'
-export const BUILD = '9'
-const CREDITS = { name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225' }
+export const VERSION = '1.0.9'
+export const BUILD = '11'
+const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
 const APP_DIR = (() => {
@@ -539,6 +539,8 @@ app.get('/api/contacts/:id', (req, res) => {
 app.patch('/api/contacts/:id', wrap(async (req, res) => res.json({ contact: contactUpdate(Number(req.params.id), req.body || {}) })))
 app.delete('/api/contacts/:id', (req, res) => res.json({ deleted: contactDelete(Number(req.params.id)) }))
 
+app.post('/api/contacts/sync', wrap(async (req, res) => res.json(await wa.syncContacts({ force: true }))))
+
 app.get('/api/duplicates', (req, res) => res.json({ groups: duplicates() }))
 
 app.post('/api/contacts/:id/merge', wrap(async (req, res) => {
@@ -989,7 +991,7 @@ if (dbIsOpen()) {
 const HOST = process.env.HOST || '127.0.0.1'
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`\n  WA Control ${VERSION}:  http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`)
+  console.log(`\n  Wa.Control ${VERSION} — Qodra:  http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`)
   console.log(PASSWORD ? '  Password protection is ON.' : '  No password set (local use).')
   console.log(`  Data folder: ${DATA_DIR}`)
   if (legacy.migrated) console.log('  Existing data was moved into the first account.')
