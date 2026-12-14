@@ -5,15 +5,27 @@ import fs from 'node:fs'
 import path from 'node:path'
 import fs2 from 'node:fs'
 import { createRequire } from 'node:module'
-import { DATA_DIR, upsertWhatsAppContacts, db } from './db.js'
+import { upsertWhatsAppContacts, db, isOpen as dbIsOpen } from './db.js'
+import { activeAccountId, accountAuthDir, accountSetNumber } from './accounts.js'
 
 const makeWASocket = baileys.makeWASocket || baileys.default
 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys
 
-const AUTH_DIR = path.join(DATA_DIR, 'auth')
-const ensureDataDir = () => fs2.mkdirSync(DATA_DIR, { recursive: true })
 const jidNumber = (jid) => String(jid || '').split('@')[0].split(':')[0]
-const contactCount = () => db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
+const contactCount = () => (dbIsOpen() ? db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n : 0)
+
+/**
+ * The session folder of the account that is open right now. A session belongs to a number, so
+ * it moves with the account: opening another number must never reuse this one's credentials.
+ */
+function authDir() {
+  const id = activeAccountId()
+  if (!id) throw Object.assign(new Error('مفيش حساب مفتوح. افتح حساب الأول.'), { statusCode: 409, code: 'no-account' })
+  return accountAuthDir(id)
+}
+const ensureDataDir = () => {
+  fs2.mkdirSync(authDir(), { recursive: true })
+}
 const logger = pino({ level: process.env.WA_LOG_LEVEL || 'silent' })
 
 export const state = {
@@ -49,6 +61,7 @@ export function emit(type, data = {}) {
 
 export function snapshot() {
   return {
+    accountId: activeAccountId(),
     status: state.status,
     qr: state.qr,
     pairingCode: state.pairingCode,
@@ -71,7 +84,9 @@ function onContacts(list) {
 
 export function hasSession() {
   try {
-    return fs.existsSync(path.join(AUTH_DIR, 'creds.json'))
+    const id = activeAccountId()
+    if (!id) return false
+    return fs.existsSync(path.join(accountAuthDir(id), 'creds.json'))
   } catch {
     return false
   }
@@ -79,7 +94,7 @@ export function hasSession() {
 
 function clearAuth() {
   try {
-    fs.rmSync(AUTH_DIR, { recursive: true, force: true })
+    fs.rmSync(authDir(), { recursive: true, force: true })
   } catch {
     /* ignore */
   }
@@ -92,7 +107,7 @@ export async function connect() {
   starting = true
   ensureDataDir()
   try {
-    const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
+    const { state: authState, saveCreds } = await useMultiFileAuthState(authDir())
     // This is a real HTTP call to WhatsApp and axios has no default timeout: if it hangs, the
     // POST /api/connect that triggered it never answers, which the phone shows as "Load failed".
     const fetched = await withTimeout(fetchLatestBaileysVersion(), 6000, 'جلب إصدار واتساب').catch(() => ({}))
@@ -134,6 +149,8 @@ export async function connect() {
           connectedAt: new Date().toISOString(),
           me: { id: user.id, number: jidNumber(user.id), name: user.name || user.verifiedName || '' },
         })
+        // The account now knows which number it is, which is what the account list shows.
+        accountSetNumber(activeAccountId(), jidNumber(user.id))
         sock
           .groupFetchAllParticipating()
           .then((groups) => onContacts(Object.values(groups || {}).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
@@ -187,6 +204,24 @@ export async function requestPairingCode(phone) {
   const code = await sock.requestPairingCode(digits)
   setState({ pairingCode: code })
   return code
+}
+
+/**
+ * Drops the socket without logging the number out: used when switching to another account, so
+ * the session stays on disk and the number can be opened again without a new QR scan.
+ */
+export function disconnect() {
+  try {
+    if (sock && typeof sock.end === 'function') sock.end(new Error('account switched'))
+    else if (sock && typeof sock.ws?.close === 'function') sock.ws.close()
+  } catch {
+    /* the socket may already be gone */
+  }
+  sock = null
+  reconnecting = false
+  Object.assign(state, { status: 'idle', qr: null, pairingCode: null, me: null, connectedAt: null, error: null })
+  emit('status', snapshot())
+  return snapshot()
 }
 
 export async function logout() {
