@@ -101,6 +101,7 @@
         <header class="view-head">
           <div><h1>لوحة التحكم</h1><p id="dash-sub">نظرة سريعة على الحساب المفتوح.</p></div>
         </header>
+        <div id="dash-account"></div>
         <div class="stats" id="dash-stats"></div>
         <div class="card" id="dash-daily"></div>
         <div class="card">
@@ -123,6 +124,7 @@
             <button class="btn btn-primary" data-act="new-contact">إضافة</button>
           </div>
         </header>
+        <div id="contacts-account"></div>
         <div class="card">
           <div class="filters">
             <input id="c-search" class="field" placeholder="ابحث بالاسم أو الرقم" inputmode="search" />
@@ -290,8 +292,17 @@
               <option value="cancelled">اتلغت</option>
             </select>
             <select id="log-campaign" class="field slim"></select>
-            <input id="log-from" class="field slim" type="date" />
-            <input id="log-to" class="field slim" type="date" />
+            <select id="log-range" class="field slim">
+              <option value="">كل الفترات</option>
+              <option value="today">النهاردة</option>
+              <option value="7">آخر 7 أيام</option>
+              <option value="30">آخر 30 يوم</option>
+              <option value="custom">فترة مخصصة</option>
+            </select>
+          </div>
+          <div class="row" id="log-custom" hidden>
+            <label>من تاريخ<input id="log-from" class="field slim" type="date" /></label>
+            <label>إلى تاريخ<input id="log-to" class="field slim" type="date" /></label>
           </div>
           <div id="log-table"></div>
           <div class="list-foot">
