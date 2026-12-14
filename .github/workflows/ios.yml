@@ -47,6 +47,16 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' ios/vendor/NodeMobile.framework/Info.plist
           ls -la ios/vendor
 
+      # The app icon is committed as base64 text because a binary cannot go through the
+      # repository editor; the build turns it back into the PNG the asset catalog expects.
+      - name: App icon
+        run: |
+          set -euo pipefail
+          test -f ios/icon-1024.png.b64 || { echo "::error::ios/icon-1024.png.b64 is missing"; exit 1; }
+          python3 -c "import base64,pathlib; pathlib.Path('ios/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png').write_bytes(base64.b64decode(pathlib.Path('ios/icon-1024.png.b64').read_bytes()))"
+          test -s ios/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          file ios/App/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+
       # The app code runs inside the bundle: copy it next to the node entry point and install
       # its runtime dependencies there.
       - name: Prepare bundled node project
