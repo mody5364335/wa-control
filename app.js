@@ -939,7 +939,9 @@ function renderCampaigns() {
         <div class="card-head" style="margin:0 0 6px">
           <div>
             <div class="item-title">${esc(c.name)} <span class="pill ${cls}">${label}</span></div>
-            <div class="item-sub ar">${num(c.total)} مستلم · ${num(c.sent)} تم · ${num(c.failed)} فشل${c.scheduled_at ? ` · ${fmtTime(c.scheduled_at)}` : ''}</div>
+            <div class="item-sub ar">${num(c.total)} مستلم · ${num(c.sent)} تم · ${num(c.failed)} فشل${
+              c.skipped ? ` · ${num(c.skipped)} متخطي` : ''
+            }${c.scheduled_at ? ` · ${fmtTime(c.scheduled_at)}` : ''}</div>
           </div>
           <div class="item-actions">
             ${['draft', 'scheduled', 'paused'].includes(c.status) ? `<button data-act="campaign-start" data-id="${c.id}">تشغيل</button>` : ''}
@@ -957,18 +959,36 @@ function renderCampaigns() {
     .join('')
 }
 
+const CAMPAIGN_STARTABLE = ['draft', 'scheduled', 'paused']
+
+/**
+ * The preflight answers one question: can this run start right now? On a finished or running
+ * campaign there is nothing to start, and its blocking lines ("WhatsApp is not connected") read as
+ * if the run that already finished had failed. Those campaigns get their own outcome line instead.
+ */
+function campaignOutcome(campaign, counts) {
+  const sent = `${num(counts.sent || 0)} رسالة اتبعتت`
+  if (campaign.status === 'running') return `<p class="hint">شغالة دلوقتي · ${num(counts.sent || 0)} من ${num(counts.total)} خلصوا</p>`
+  if (campaign.status === 'completed')
+    return `<p class="hint">خلصت${campaign.finished_at ? ` ${fmtTime(campaign.finished_at)}` : ''} · ${sent}</p>`
+  if (campaign.status === 'cancelled') return `<p class="hint">اتلغت · ${sent} قبل الإلغاء</p>`
+  return ''
+}
+
 async function openCampaign(id) {
   try {
     const { campaign, recipients } = await api(`/api/campaigns/${id}`)
     const [label] = CAMPAIGN_STATUS[campaign.status] || [campaign.status]
-    const pre = await api(`/api/campaigns/${id}/preflight`).catch(() => null)
+    const counts = campaign.counts || {}
+    const canStart = CAMPAIGN_STARTABLE.includes(campaign.status) && (counts.pending || 0) > 0
+    const pre = canStart ? await api(`/api/campaigns/${id}/preflight`).catch(() => null) : null
     openSheet(
       sheetShell({
         title: `${campaign.name} · ${label}`,
-        body: `<p class="summary">${num(campaign.counts.total)} مستلم · ${num(campaign.counts.sent || 0)} تم · ${num(campaign.counts.failed || 0)} فشل · ${num(
-          campaign.counts.pending || 0,
-        )} متبقي</p>
-          ${pre ? '<div id="camp-checks"></div>' : ''}
+        body: `<p class="summary">${num(counts.total)} مستلم · ${num(counts.sent || 0)} تم · ${num(counts.failed || 0)} فشل${
+          counts.skipped ? ` · ${num(counts.skipped)} متخطي` : ''
+        } · ${num(counts.pending || 0)} متبقي</p>
+          ${pre ? '<div id="camp-checks"></div>' : campaignOutcome(campaign, counts)}
           <div class="list" style="max-height:46vh;overflow:auto;margin-top:10px">${recipients
             .map((r) => {
               const [st, cls] = LOG_STATUS[r.status] || [r.status, '']
