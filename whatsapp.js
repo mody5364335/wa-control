@@ -4,6 +4,7 @@ import QRCode from 'qrcode'
 import fs from 'node:fs'
 import path from 'node:path'
 import fs2 from 'node:fs'
+import { createRequire } from 'node:module'
 import { DATA_DIR, upsertWhatsAppContacts, db } from './db.js'
 
 const makeWASocket = baileys.makeWASocket || baileys.default
@@ -26,6 +27,7 @@ export const state = {
 
 let sock = null
 let starting = false
+let connectedVersion = null // the version array handed to makeWASocket, reported by /api/diag
 let reconnecting = false
 const listeners = new Set()
 
@@ -93,7 +95,9 @@ export async function connect() {
     const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
     // This is a real HTTP call to WhatsApp and axios has no default timeout: if it hangs, the
     // POST /api/connect that triggered it never answers, which the phone shows as "Load failed".
-    const version = (await withTimeout(fetchLatestBaileysVersion(), 6000, 'جلب إصدار واتساب').catch(() => ({}))).version
+    const fetched = await withTimeout(fetchLatestBaileysVersion(), 6000, 'جلب إصدار واتساب').catch(() => ({}))
+    const version = fetched.version
+    if (version) connectedVersion = version
 
     sock = makeWASocket({
       version,
@@ -294,14 +298,221 @@ export async function postStatus({ text = '', image = null, audienceJids = null 
 
 /* --------------------------------------------------------------- messages */
 
-export async function sendText(jid, text, options = {}) {
-  const s = requireOpen()
-  return s.sendMessage(jid, { text }, options)
+/* ---------------------------------------------------------- jid resolution */
+
+const JID_TTL_MS = 10 * 60 * 1000
+const jidCache = new Map() // digits -> { at, exists, jid, lid }
+
+function digitsOf(value) {
+  const raw = String(value || '')
+  const user = raw.includes('@') ? raw.split('@')[0].split(':')[0] : raw
+  return user.replace(/\D/g, '')
 }
 
-export async function sendImage(jid, buffer, caption = '', options = {}) {
+/**
+ * WhatsApp does not accept a hand-built `<digits>@s.whatsapp.net` for every account any more,
+ * and when it refuses one it answers with a bare "bad-request" that says nothing about why.
+ * So every recipient is looked up through the socket first and the send goes to the jid
+ * WhatsApp itself handed back (its phone jid, or the LID it now uses for that account).
+ * The lookup is cached for ten minutes so a broadcast does not repeat it per message.
+ */
+export async function resolveJid(input, { fresh = false } = {}) {
   const s = requireOpen()
-  return s.sendMessage(jid, { image: buffer, caption }, options)
+  const digits = digitsOf(input)
+  if (!digits) throw Object.assign(new Error('مفيش رقم في المستلم ده.'), { statusCode: 400 })
+
+  if (!fresh) {
+    const cached = jidCache.get(digits)
+    if (cached && Date.now() - cached.at < JID_TTL_MS) return { ...cached, cached: true }
+  }
+
+  const raw = await withTimeout(s.onWhatsApp(digits), 12000, 'التحقق من الرقم')
+  const list = Array.isArray(raw) ? raw : []
+  // onWhatsApp only returns entries it found a contact for, so an empty list means this number
+  // has no WhatsApp account (or the lookup itself was refused).
+  const hit = list.find((r) => r && digitsOf(r.jid) === digits) || list[0] || null
+  if (!hit) {
+    const err = new Error(`الرقم +${digits} مش على واتساب (التحقق من واتساب رجع فاضي).`)
+    err.statusCode = 400
+    err.waLookup = { number: digits, found: false, returned: list.length }
+    throw err
+  }
+
+  const found = { at: Date.now(), exists: Boolean(hit.exists), jid: hit.jid, lid: hit.lid || null }
+  jidCache.set(digits, found)
+  return { ...found, cached: false }
+}
+
+const isBadRequest = (err) =>
+  /bad-request/i.test(String(err?.message || '')) || (err?.output?.statusCode ?? err?.statusCode) === 400
+
+const jidForm = (jid) => String(jid || '').split('@')[1] || 'unknown'
+
+/**
+ * One message to one recipient: resolve the jid, send to it, and if WhatsApp answers
+ * "bad-request" while it also knows a LID for that account, retry once on the LID. A 400 means
+ * the server refused the stanza, so nothing was delivered and the retry cannot double-send.
+ * The target comes back with the result so the caller can record which form actually worked.
+ */
+export async function sendOne({ to, text = '', image = null, options = {} }) {
+  const s = requireOpen()
+  const target = await resolveJid(to)
+  const content = image ? { image, caption: text } : { text }
+  const base = { jid: target.jid, lid: target.lid, form: jidForm(target.jid), cached: target.cached }
+  console.log(`[send] -> ${target.jid} (form=${base.form}, lid=${target.lid || '-'}, cached=${target.cached})`)
+
+  try {
+    const result = await s.sendMessage(target.jid, content, options)
+    return { result, target: { ...base, usedJid: target.jid, attempt: 'jid' } }
+  } catch (err) {
+    if (!isBadRequest(err) || !target.lid || target.lid === target.jid) {
+      err.waTarget = { ...base, usedJid: target.jid, attempt: 'jid' }
+      throw err
+    }
+    console.log(`[send] ${target.jid} answered "${err?.message}" - retrying once on lid ${target.lid}`)
+    try {
+      const result = await s.sendMessage(target.lid, content, options)
+      return { result, target: { ...base, usedJid: target.lid, attempt: 'lid' } }
+    } catch (err2) {
+      err2.waTarget = { ...base, usedJid: target.lid, attempt: 'lid' }
+      throw err2
+    }
+  }
+}
+
+export async function sendText(to, text, options = {}) {
+  const { result } = await sendOne({ to, text, options })
+  return result
+}
+
+export async function sendImage(to, buffer, caption = '', options = {}) {
+  const { result } = await sendOne({ to, image: buffer, text: caption, options })
+  return result
+}
+
+/* ------------------------------------------------------------- diagnostics */
+
+const safeJson = (value, limit = 1500) => {
+  if (value === undefined || value === null) return null
+  try {
+    const seen = new WeakSet()
+    const text = JSON.stringify(value, (key, v) => {
+      if (typeof v === 'bigint') return String(v)
+      if (v && typeof v === 'object') {
+        if (v.type === 'Buffer' && Array.isArray(v.data)) return `<Buffer ${v.data.length}b>`
+        if (seen.has(v)) return '<cycle>'
+        seen.add(v)
+      }
+      return v
+    })
+    return text && text.length > limit ? `${text.slice(0, limit)}...` : text
+  } catch (err) {
+    return `<unserialisable: ${String(err?.message || err)}>`
+  }
+}
+
+export function wsOpen() {
+  const ws = sock?.ws
+  if (!ws) return false
+  if (typeof ws.isOpen === 'boolean') return ws.isOpen
+  if (typeof ws.isOpen === 'function') {
+    try {
+      return Boolean(ws.isOpen())
+    } catch {
+      return false
+    }
+  }
+  return ws.readyState === 1
+}
+
+/** Everything a failed send can say about itself, so a report names the cause instead of guessing. */
+export function describeSendError(err) {
+  const target = err?.waTarget || {}
+  return {
+    message: String(err?.message ?? err),
+    statusCode: err?.output?.statusCode ?? err?.statusCode ?? null,
+    payload: safeJson(err?.output?.payload),
+    data: safeJson(err?.data),
+    lookup: safeJson(err?.waLookup),
+    jid: target.jid || null,
+    usedJid: target.usedJid || null,
+    form: target.form || null,
+    attempt: target.attempt || null,
+    lid: target.lid || null,
+    wsOpen: wsOpen(),
+    wsReadyState: sock?.ws?.socket?.readyState ?? null,
+    user: sock?.user ? { id: sock.user.id || null, name: sock.user.name || null } : null,
+    registered: Boolean(sock?.authState?.creds?.registered),
+    stack: String(err?.stack || '').split('\n').slice(0, 5).join(' | ') || null,
+  }
+}
+
+function authDirInfo() {
+  const dir = AUTH_DIR
+  try {
+    const files = fs
+      .readdirSync(dir)
+      .sort()
+      .map((name) => {
+        let size = null
+        try {
+          size = fs.statSync(path.join(dir, name)).size
+        } catch {
+          size = null
+        }
+        return size === null ? name : `${name} (${size}b)`
+      })
+    return { dir, exists: true, count: files.length, files }
+  } catch (err) {
+    return { dir, exists: false, error: String(err?.message || err), count: 0, files: [] }
+  }
+}
+
+let baileysPackageVersion = null
+
+/**
+ * The send path's live state in one GET: what the socket is, whether the session is
+ * registered, which baileys is really loaded, what is on disk in the auth dir, and - when a
+ * number is passed - what WhatsApp says about that number right now.
+ */
+export async function diagnostics({ number = null } = {}) {
+  if (baileysPackageVersion === null) {
+    try {
+      baileysPackageVersion = createRequire(import.meta.url)('@whiskeysockets/baileys/package.json').version || 'unknown'
+    } catch (err) {
+      baileysPackageVersion = `unreadable: ${String(err?.message || err)}`
+    }
+  }
+  const out = {
+    status: state.status,
+    connectedAt: state.connectedAt,
+    lastError: state.error,
+    me: state.me,
+    user: sock?.user ? { id: sock.user.id || null, name: sock.user.name || null, phone: jidNumber(sock.user.id) } : null,
+    wsOpen: wsOpen(),
+    wsReadyState: sock?.ws?.socket?.readyState ?? null,
+    registered: Boolean(sock?.authState?.creds?.registered),
+    waVersion: connectedVersion,
+    baileys: baileysPackageVersion,
+    auth: authDirInfo(),
+    probe: null,
+  }
+  if (number) {
+    const digits = digitsOf(number)
+    try {
+      const target = await resolveJid(digits, { fresh: true })
+      out.probe = { number: digits, ok: true, exists: target.exists, jid: target.jid, lid: target.lid }
+    } catch (err) {
+      out.probe = {
+        number: digits,
+        ok: false,
+        error: String(err?.message || err),
+        statusCode: err?.statusCode ?? null,
+        lookup: safeJson(err?.waLookup),
+      }
+    }
+  }
+  return out
 }
 
 /** Asks WhatsApp which of these numbers actually have an account. */
