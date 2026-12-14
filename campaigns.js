@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
-import { db, renderFields } from './db.js'
+import { db, renderFields, settingsGet, sentToday, isSendablePhone } from './db.js'
 import { renderMessage } from './broadcast.js'
-import { sendText, sendImage, emit, isOpen, describeSendError } from './whatsapp.js'
+import { sendText, emit, isOpen, describeSendError } from './whatsapp.js'
 
 /**
  * Campaign engine.
@@ -13,6 +13,14 @@ import { sendText, sendImage, emit, isOpen, describeSendError } from './whatsapp
  *  - if the process dies while a recipient is 'processing', on the next boot it is marked
  *    'failed' with "interrupted", never re-sent automatically. Losing one message is
  *    acceptable; sending it twice is not.
+ *
+ * Safety rules, checked before anything is sent and again while sending:
+ *  - nothing starts unless WhatsApp is actually connected;
+ *  - a number that cannot be addressed is skipped with a reason instead of being attempted;
+ *  - the run stops at the daily ceiling set for this account (settings.maxPerDay);
+ *  - one campaign runs at a time;
+ *  - delays are randomised inside the configured window, and a run always pauses between
+ *    batches.
  */
 
 const now = () => new Date().toISOString()
@@ -66,11 +74,7 @@ export function addRecipients(campaignId, contactIds = []) {
 export function campaignGet(id) {
   const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id)
   if (!campaign) return null
-  const counts = db
-    .prepare(
-      `SELECT status, COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? GROUP BY status`,
-    )
-    .all(id)
+  const counts = db.prepare(`SELECT status, COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? GROUP BY status`).all(id)
   const byStatus = Object.fromEntries(counts.map((r) => [r.status, r.n]))
   const total = counts.reduce((sum, r) => sum + r.n, 0)
   return { ...campaign, counts: { total, ...byStatus } }
@@ -82,7 +86,8 @@ export function campaignsList() {
       `SELECT c.*,
         (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id) AS total,
         (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'sent') AS sent,
-        (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'failed') AS failed
+        (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'failed') AS failed,
+        (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'pending') AS pending
        FROM campaigns c ORDER BY c.created_at DESC`,
     )
     .all()
@@ -124,9 +129,65 @@ export function campaignRecipients(id, { status = '', q = '', limit = 500 } = {}
     params.push(`%${q}%`, `%${q}%`)
   }
   params.push(limit)
-  return db
-    .prepare(`SELECT * FROM campaign_recipients WHERE ${where.join(' AND ')} ORDER BY id LIMIT ?`)
-    .all(...params)
+  return db.prepare(`SELECT * FROM campaign_recipients WHERE ${where.join(' AND ')} ORDER BY id LIMIT ?`).all(...params)
+}
+
+/* -------------------------------------------------------------- readiness */
+
+/**
+ * Everything that decides whether a run is safe to start, in one place, so the screen can show
+ * it before the button is pressed and the engine can enforce it when it is.
+ */
+export function readiness({ recipients = [], campaignId = null, batchSize = 5, batchPauseSec = 60, delayMin = 8, delayMax = 20, dryRun = false } = {}) {
+  const settings = settingsGet()
+  const usable = recipients.filter((r) => isSendablePhone(r.phone ?? r.number))
+  const invalid = recipients.length - usable.length
+  const sent = sentToday()
+  const cap = Math.max(1, Number(settings.maxPerDay) || 200)
+  const left = Math.max(0, cap - sent)
+  const busy = campaignId ? [...running.keys()].some((id) => id !== Number(campaignId)) : running.size > 0
+
+  const blocking = []
+  const warnings = []
+
+  if (!dryRun && !isOpen()) {
+    blocking.push({ code: 'not-connected', text: 'واتساب مش متصل. امسح كود الـ QR من شاشة الحساب الأول.' })
+  }
+  if (!usable.length) {
+    blocking.push({
+      code: 'no-recipients',
+      text: invalid ? `مفيش أرقام صالحة للإرسال (${invalid} رقم مش بكود الدولة).` : 'مفيش مستلمين متحددين.',
+    })
+  }
+  if (busy) {
+    blocking.push({ code: 'busy', text: 'فيه حملة شغالة دلوقتي. استنى تخلص أو أوقفها.' })
+  }
+  if (!dryRun && left <= 0) {
+    blocking.push({ code: 'daily-cap', text: `وصلت الحد اليومي (${cap} رسالة). بكرة تقدر تكمل.` })
+  }
+
+  if (invalid) warnings.push({ code: 'invalid', text: `${invalid} رقم مش بصيغة دولية وهيتخطى.` })
+  if (!dryRun && usable.length > left) {
+    warnings.push({ code: 'daily-cap-partial', text: `هيتبعت ${left} بس النهاردة (الحد اليومي ${cap})، والباقي يفضل مستني.` })
+  }
+  if (usable.length > 100) warnings.push({ code: 'large', text: `${usable.length} رسالة في الطلب. الأفضل تقسيمها على أكتر من يوم.` })
+  if (Number(delayMin) < 5) warnings.push({ code: 'fast-delay', text: 'الفاصل أقل من 5 ثواني، وده أسرع من المعتاد.' })
+  if (Number(batchSize) > 20) warnings.push({ code: 'big-batch', text: `دفعة من ${batchSize} رسالة ورا بعض.` })
+  if (Number(batchPauseSec) < 30) warnings.push({ code: 'short-pause', text: 'الاستراحة بين الدفعات أقل من 30 ثانية.' })
+
+  return {
+    ok: blocking.length === 0,
+    blocking,
+    warnings,
+    counts: {
+      total: recipients.length,
+      ready: Math.min(usable.length, dryRun ? usable.length : left),
+      usable: usable.length,
+      invalid,
+    },
+    daily: { sent, cap, left },
+    settings,
+  }
 }
 
 /* ---------------------------------------------------------------- engine */
@@ -163,14 +224,35 @@ export async function runCampaign(id, { dryRun = false } = {}) {
   const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id)
   if (!campaign) throw Object.assign(new Error('الحملة مش موجودة.'), { statusCode: 404 })
   if (running.has(Number(id))) throw Object.assign(new Error('الحملة شغالة بالفعل.'), { statusCode: 409 })
-  if (!dryRun && !isOpen()) throw Object.assign(new Error('واتساب مش متصل.'), { statusCode: 409 })
+
+  const pendingRows = db.prepare(`SELECT phone FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending'`).all(id)
+  const check = readiness({
+    recipients: pendingRows.map((r) => ({ phone: r.phone })),
+    campaignId: id,
+    batchSize: campaign.batch_size,
+    batchPauseSec: campaign.batch_pause_sec,
+    delayMin: campaign.delay_min,
+    delayMax: campaign.delay_max,
+    dryRun,
+  })
+  if (!check.ok) {
+    const err = new Error(check.blocking.map((b) => b.text).join(' '))
+    err.statusCode = 409
+    err.blocking = check.blocking
+    throw err
+  }
 
   const control = { stop: false, pause: false, dryRun }
   running.set(Number(id), control)
   db.prepare(`UPDATE campaigns SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?, last_error = NULL WHERE id = ?`).run(now(), now(), id)
   emit('campaign', { id: Number(id), status: 'running' })
 
+  const settings = settingsGet()
+  const cap = Math.max(1, Number(settings.maxPerDay) || 200)
+  let sentThisRun = 0
   let sentInBatch = 0
+  let stoppedByCap = false
+
   try {
     for (;;) {
       if (control.stop) break
@@ -179,12 +261,29 @@ export async function runCampaign(id, { dryRun = false } = {}) {
         emit('campaign', { id: Number(id), status: 'paused' })
         return { paused: true }
       }
+      if (!dryRun && sentToday() >= cap) {
+        stoppedByCap = true
+        break
+      }
 
       const row = claimNext(id)
       if (!row) break
 
       const contact = { name: row.name, number: row.phone, fields: renderFields(row.contact_id) }
       const { text, missing } = renderMessage(campaign.message, contact)
+
+      if (!isSendablePhone(row.phone)) {
+        // Not attempted at all: a number without a country code has no WhatsApp address, and
+        // saying "sent" is what used to make a message vanish while the log showed success.
+        db.prepare(`UPDATE campaign_recipients SET status = 'skipped', error = ?, rendered = ?, updated_at = ? WHERE id = ?`).run(
+          'الرقم مش بصيغة دولية (لازم كود الدولة)',
+          text,
+          now(),
+          row.id,
+        )
+        emit('campaign', { id: Number(id), status: 'running', ...campaignGet(id) })
+        continue
+      }
 
       try {
         if (dryRun) {
@@ -199,6 +298,7 @@ export async function runCampaign(id, { dryRun = false } = {}) {
           now(),
           row.id,
         )
+        sentThisRun += 1
       } catch (err) {
         const detail = describeSendError(err)
         console.log(`[campaign] send to ${row.phone} failed: ${detail.message} | jid=${detail.usedJid || '-'} | status=${detail.statusCode} | data=${detail.data}`)
@@ -218,7 +318,7 @@ export async function runCampaign(id, { dryRun = false } = {}) {
 
       if (sentInBatch >= campaign.batch_size) {
         sentInBatch = 0
-        await sleep(Math.max(1, campaign.batch_pause_sec) * 1000)
+        await sleep(dryRun ? 200 : Math.max(1, campaign.batch_pause_sec) * 1000)
       } else {
         await sleep(dryRun ? 60 : randomDelay(campaign.delay_min, campaign.delay_max))
       }
@@ -226,9 +326,15 @@ export async function runCampaign(id, { dryRun = false } = {}) {
 
     const remaining = db.prepare(`SELECT COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? AND status IN ('pending','processing')`).get(id).n
     const finalStatus = control.stop ? 'cancelled' : remaining ? 'paused' : 'completed'
-    db.prepare(`UPDATE campaigns SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?`).run(finalStatus, now(), now(), id)
+    db.prepare(`UPDATE campaigns SET status = ?, finished_at = ?, last_error = ?, updated_at = ? WHERE id = ?`).run(
+      finalStatus,
+      remaining ? null : now(),
+      stoppedByCap ? `وصلت الحد اليومي (${cap} رسالة). الباقي مستني بكرة.` : null,
+      now(),
+      id,
+    )
     emit('campaign', { id: Number(id), status: finalStatus, ...campaignGet(id) })
-    return { status: finalStatus, campaign: campaignGet(id) }
+    return { status: finalStatus, sent: sentThisRun, stoppedByCap, campaign: campaignGet(id) }
   } catch (err) {
     db.prepare(`UPDATE campaigns SET status = 'paused', last_error = ?, updated_at = ? WHERE id = ?`).run(String(err?.message || err), now(), id)
     throw err
@@ -252,12 +358,54 @@ export function stopCampaign(id) {
   return campaignGet(id)
 }
 
-/** Retry only failures that never reached the platform (interrupted claims). */
+/**
+ * Requeues failures that are worth another try. A number that is not on WhatsApp is not one of
+ * them: retrying it only burns the account. Two attempts is the ceiling.
+ */
 export function retryFailed(id) {
   const res = db
-    .prepare(`UPDATE campaign_recipients SET status = 'pending', error = NULL, updated_at = ? WHERE campaign_id = ? AND status = 'failed'`)
+    .prepare(
+      `UPDATE campaign_recipients SET status = 'pending', error = NULL, updated_at = ?
+       WHERE campaign_id = ? AND status = 'failed' AND attempts < 2`,
+    )
     .run(now(), id)
   return { requeued: res.changes }
+}
+
+/**
+ * Starts a campaign and answers at once. The run itself can take an hour, and an HTTP request
+ * that waited for it would hit the request timeout and look like a failure while the messages
+ * were going out. Everything that can block is checked here, before anything is sent.
+ */
+export async function startCampaign(id, { dryRun = false } = {}) {
+  const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id)
+  if (!campaign) throw Object.assign(new Error('الحملة مش موجودة.'), { statusCode: 404 })
+  if (running.has(Number(id))) throw Object.assign(new Error('الحملة شغالة بالفعل.'), { statusCode: 409 })
+  const pending = db.prepare(`SELECT phone FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending'`).all(id)
+  const check = readiness({
+    recipients: pending,
+    campaignId: id,
+    batchSize: campaign.batch_size,
+    batchPauseSec: campaign.batch_pause_sec,
+    delayMin: campaign.delay_min,
+    delayMax: campaign.delay_max,
+    dryRun,
+  })
+  if (!check.ok) {
+    const err = new Error(check.blocking.map((b) => b.text).join(' '))
+    err.statusCode = 409
+    err.blocking = check.blocking
+    throw err
+  }
+  runCampaign(id, { dryRun }).catch((err) => {
+    console.error(`[campaign ${id}] stopped: ${err?.message || err}`)
+    try {
+      db.prepare(`UPDATE campaigns SET status = 'paused', last_error = ?, updated_at = ? WHERE id = ?`).run(String(err?.message || err), now(), id)
+    } catch {
+      /* the account may have been closed mid-run */
+    }
+  })
+  return { started: true, campaign: campaignGet(id) }
 }
 
 /* ------------------------------------------------------------- scheduler */
@@ -281,4 +429,9 @@ export function startScheduler() {
     }
   }, 30000)
   schedulerTimer.unref?.()
+}
+
+export function stopScheduler() {
+  if (schedulerTimer) clearInterval(schedulerTimer)
+  schedulerTimer = null
 }
