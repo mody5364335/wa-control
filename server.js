@@ -244,10 +244,30 @@ app.use((req, res, next) => {
 
 // Diagnostics over GET on purpose: if a write is what fails, a GET report still arrives.
 // The phone's log then names the page's real origin and the exact request that failed.
-app.get('/api/diag', (req, res) => {
+// With ?number= it also asks WhatsApp about that number right now, which is the only way to
+// tell "the number is not on WhatsApp" apart from "WhatsApp refused our message".
+app.get('/api/diag', async (req, res) => {
   const parts = Object.entries(req.query || {}).map(([k, v]) => `${k}=${String(v).slice(0, 300)}`)
   console.log(`[diag] ${parts.join(' ') || '(no fields)'} | origin header: ${req.headers.origin || '(none)'}`)
-  res.json({ ok: true, origin: req.headers.origin || null, node: process.version })
+  const number = typeof req.query.number === 'string' && req.query.number.trim() ? req.query.number : null
+  let whatsapp
+  try {
+    whatsapp = await wa.diagnostics({ number })
+  } catch (err) {
+    whatsapp = { error: String(err?.message || err) }
+  }
+  // Into the log file too: the log is what gets sent to us from the phone.
+  console.log(`[diag] whatsapp ${JSON.stringify(whatsapp)}`)
+  res.json({
+    ok: true,
+    origin: req.headers.origin || null,
+    node: process.version,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    now: new Date().toISOString(),
+    query: req.query || {},
+    whatsapp,
+  })
 })
 
 /* ------------------------------------------------------------------ files */
