@@ -1,4 +1,4 @@
-import { sendText, sendImage, emit } from './whatsapp.js'
+import { sendOne, describeSendError, emit } from './whatsapp.js'
 
 /**
  * Placeholders: {name}, {phone}, and one per spreadsheet column letter ({A}, {B}, ...).
@@ -172,13 +172,39 @@ export async function start({ recipients, message, image = null, batchSize = 5, 
             run.results.push({ jid: r.jid, name: r.name, ok: true, dryRun: true, text, missing, at: new Date().toISOString() })
           } else {
             try {
-              if (image) await sendImage(r.jid, image, text)
-              else await sendText(r.jid, text)
+              // sendOne resolves the recipient through the socket and reports which jid form it
+              // actually used; a failure carries the whole error, not just its message.
+              const { target } = await sendOne({ to: r.jid, text, image })
               run.sent += 1
-              run.results.push({ jid: r.jid, name: r.name, ok: true, text, missing, at: new Date().toISOString() })
+              run.results.push({
+                jid: r.jid,
+                name: r.name,
+                ok: true,
+                sentTo: target.usedJid,
+                form: target.form,
+                attempt: target.attempt,
+                text,
+                missing,
+                at: new Date().toISOString(),
+              })
             } catch (err) {
               run.failed += 1
-              run.results.push({ jid: r.jid, name: r.name, ok: false, error: String(err?.message || err), at: new Date().toISOString() })
+              const detail = describeSendError(err)
+              // The log file is what gets sent to us when something fails on the phone, so the
+              // whole error goes there as well as into the run results.
+              console.log(
+                `[send] FAILED ${r.jid} -> ${detail.usedJid || '(not resolved)'} | ${detail.message} | status=${detail.statusCode} | wsOpen=${detail.wsOpen} | registered=${detail.registered} | data=${detail.data}`,
+              )
+              run.results.push({
+                jid: r.jid,
+                name: r.name,
+                ok: false,
+                error: detail.message,
+                text,
+                missing,
+                detail,
+                at: new Date().toISOString(),
+              })
             }
           }
           emit('send', summary())
