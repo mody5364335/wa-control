@@ -260,6 +260,14 @@ label > .field { margin-top: 6px; }
 .item-actions button:active { background: #f3f4f6; color: var(--text); }
 .item-actions .danger { color: var(--danger); }
 .chevron { color: var(--faint); font-size: 18px; line-height: 1; }
+.pick-box { display: flex; align-items: center; padding-inline-end: 10px; }
+.pick-box input { width: 19px; height: 19px; accent-color: var(--accent); }
+.item.is-picked { background: #f4f8fd; }
+.selbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: #f6f8fb; border: 1px solid var(--line-soft); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px;
+}
+.selbar-count { font-size: 13px; font-weight: 550; color: var(--accent); }
 
 .list-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; flex-wrap: wrap; }
 .picker { max-height: 46vh; overflow-y: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--line-soft); margin-top: 10px; }
