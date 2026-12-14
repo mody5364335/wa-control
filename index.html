@@ -6,9 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="theme-color" content="#f7f8f9" />
-<title>WA Control</title>
+<title>Wa.Control</title>
 <link rel="stylesheet" href="/styles.css" />
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230b7a55'/><path d='M9 20.5l1.6-4A7 7 0 1 1 14 20l-5 .5z' fill='none' stroke='white' stroke-width='1.6'/></svg>" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23111827'/><path d='M7 10l3.2 12 3.3-8.4 3.3 8.4L20 10' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
 </head>
 <body>
 <div class="app">
@@ -16,8 +16,11 @@
   <!-- ============================================================ sidebar (desktop) -->
   <aside class="sidebar">
     <div class="brand">
-      <span class="mark">WA</span>
-      <span class="brand-name">Control</span>
+      <span class="mark">W</span>
+      <span class="brand-lockup">
+        <span class="brand-company">Qodra</span>
+        <span class="brand-name">Wa.Control</span>
+      </span>
     </div>
 
     <button class="account-chip" data-act="accounts" id="account-chip">
@@ -66,15 +69,21 @@
 
     <div class="side-foot">
       <div class="status-chip" id="status-chip"><span class="dot"></span><span id="status-text">غير متصل</span></div>
-      <div class="credit-line" id="credit-line">Mr.Mohamed Badran</div>
-      <div class="version-line" id="version-line"></div>
+      <div class="signature" id="signature">
+        <span class="signature-mark">MB</span>
+        <span class="signature-body">
+          <span class="signature-label">تم التطوير بواسطة</span>
+          <span class="signature-name">Mr.Mohamed Badran</span>
+        </span>
+        <span class="signature-version" id="version-line"></span>
+      </div>
     </div>
   </aside>
 
   <!-- ============================================================ main -->
   <main class="main">
     <header class="mobile-bar">
-      <div class="mobile-bar-title" id="mobile-title">WA Control</div>
+      <div class="mobile-bar-title" id="mobile-title">Wa.Control</div>
       <button class="mobile-account" data-act="accounts" id="mobile-account">
         <span class="dot" id="mobile-dot"></span>
         <span id="mobile-account-label">مفيش حساب</span>
@@ -86,7 +95,7 @@
       <!-- ------------------------------------------------------- no account -->
       <section class="view" data-view="none">
         <div class="empty-hero">
-          <div class="empty-mark">WA</div>
+          <div class="empty-mark">W</div>
           <h1>مفيش حساب مفتوح</h1>
           <p>كل رقم واتساب ليه جهات اتصاله وقوالبه وحملاته لوحده. افتح رقم عشان تبدأ، أو ضيف رقم جديد.</p>
         </div>
@@ -103,7 +112,6 @@
         </header>
         <div id="dash-account"></div>
         <div class="stats" id="dash-stats"></div>
-        <div class="card" id="dash-daily"></div>
         <div class="card">
           <div class="card-head"><h2>آخر جهات الاتصال</h2><button class="link-btn" data-act="nav" data-view="contacts">الكل</button></div>
           <div id="dash-contacts"></div>
@@ -247,8 +255,8 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head"><h2>الدفعات</h2><span class="hint">الفاصل بين الدفعات هو اللي بيقلل خطر الحظر.</span></div>
+        <details class="card adv" id="adv-batches">
+          <summary>إعدادات الدفعات <span class="hint">الفاصل بين الدفعات بيقلل خطر الحظر</span></summary>
           <div class="grid-4">
             <label>حجم الدفعة<input id="batch-size" class="field" type="number" min="1" max="100" inputmode="numeric" /></label>
             <label>استراحة (ثانية)<input id="batch-pause" class="field" type="number" min="5" max="3600" inputmode="numeric" /></label>
@@ -257,7 +265,7 @@
           </div>
           <p class="summary" id="plan-summary"></p>
           <div id="readiness"></div>
-        </div>
+        </details>
 
         <div class="send-actions">
           <button class="btn btn-ghost" data-act="save-campaign">حفظ كحملة</button>
@@ -377,7 +385,24 @@
           </div>
         </div>
 
-        <div class="card about-card" id="about-card"></div>
+        <div class="card">
+          <div class="card-head"><h2>جهات واتساب</h2><span class="hint" id="sync-when"></span></div>
+          <p class="hint">الأداة بتسحب جهات الاتصال اللي واتساب بيعرفها للرقم ده، وتحطهم في مجموعة واحدة باسم الرقم.</p>
+          <div class="row">
+            <button class="btn btn-ghost btn-sm" data-act="sync-contacts">مزامنة الآن</button>
+            <span class="hint" id="sync-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>إعدادات الإرسال</h2><span class="hint">خاصة بالحساب ده</span></div>
+          <label>حد الإرسال اليومي<input id="set-max-day" class="field" type="number" min="50" max="5000" step="50" inputmode="numeric" /></label>
+          <p class="hint">سقف بيحمي الرقم: الحملة بتوقف لما توصله وتكمل بكرة. تقدر تغيّره أو ترفعه.</p>
+          <label class="check" style="margin-top:12px"><input type="checkbox" id="set-sync" /> سحب جهات واتساب تلقائي عند فتح الحساب</label>
+          <div class="row"><button class="btn btn-primary btn-sm" data-act="save-settings">حفظ</button><span class="hint" id="settings-status"></span></div>
+        </div>
+
+        <div class="card credit-card" id="about-card"></div>
       </section>
 
       <!-- --------------------------------------------------------------- more (mobile) -->
