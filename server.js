@@ -20,6 +20,11 @@ import {
   contactCreate,
   contactUpdate,
   contactDelete,
+  contactDeleteMany,
+  contactIds,
+  CONTACTS_PAGE_MAX,
+  invalidWhatsAppContacts,
+  purgeInvalidWhatsAppContacts,
   duplicates,
   importContacts,
   tagsAll,
@@ -54,7 +59,7 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.11'
+export const VERSION = '1.0.12'
 export const BUILD = '13'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
@@ -217,6 +222,14 @@ app.post('/login', express.urlencoded({ extended: false }), (req, res) => {
 app.post('/logout', (req, res) => {
   res.clearCookie('wa_auth')
   res.redirect('/login')
+})
+
+/**
+ * Liveness only: no database, no WhatsApp, nothing that can queue behind other work. The app's
+ * wrapper watches this to tell "the server is busy" from "the server is gone".
+ */
+app.get('/api/ping', (req, res) => {
+  res.json({ ok: true, uptime: Math.round(process.uptime()) })
 })
 
 app.use((req, res, next) => {
@@ -525,12 +538,43 @@ app.get('/api/contacts', (req, res) => {
       tagId: req.query.tag ? Number(req.query.tag) : null,
       dnc: req.query.dnc === '1' ? true : req.query.dnc === '0' ? false : null,
       page: Number(req.query.page) || 1,
-      limit: Number(req.query.limit) || 50,
+      limit: Math.min(Number(req.query.limit) || 50, CONTACTS_PAGE_MAX),
     }),
   )
 })
 
+/** Ids only, for "select all" on a filtered list that is too big to load. */
+app.get('/api/contacts/ids', (req, res) => {
+  res.json({
+    ids: contactIds({
+      q: req.query.q || '',
+      sort: req.query.sort || 'name',
+      groupId: req.query.group ? Number(req.query.group) : null,
+      tagId: req.query.tag ? Number(req.query.tag) : null,
+      dnc: req.query.dnc === '1' ? true : req.query.dnc === '0' ? false : null,
+    }),
+  })
+})
+
+/** Delete the rows the user ticked, in one call and one transaction. */
+app.post('/api/contacts/delete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : []
+  res.json(contactDeleteMany(ids))
+})
+
 app.post('/api/contacts', wrap(async (req, res) => res.json({ contact: contactCreate(req.body || {}) })))
+app.get('/api/contacts/invalid', (req, res) => {
+  const rows = invalidWhatsAppContacts()
+  res.json({ count: rows.length, sample: rows.slice(0, 5).map((r) => r.phone) })
+})
+
+app.post('/api/contacts/purge-invalid', (req, res) => res.json(purgeInvalidWhatsAppContacts()))
+
+app.get('/api/contacts/export', wrap(async (req, res) => {
+  const rows = contactsAll(exportFilters(req))
+  await sendTable(res, { filename: `contacts-${Date.now()}`, columns: CONTACT_COLUMNS, rows, format: String(req.query.format || 'csv').toLowerCase() })
+}))
+
 app.get('/api/contacts/:id', (req, res) => {
   const contact = contactGet(Number(req.params.id))
   if (!contact) return res.status(404).json({ error: 'جهة الاتصال مش موجودة.' })
@@ -624,11 +668,6 @@ const exportFilters = (req) => ({
   tagId: req.query.tag ? Number(req.query.tag) : null,
   dnc: req.query.dnc === '1' ? true : req.query.dnc === '0' ? false : null,
 })
-
-app.get('/api/contacts/export', wrap(async (req, res) => {
-  const rows = contactsAll(exportFilters(req))
-  await sendTable(res, { filename: `contacts-${Date.now()}`, columns: CONTACT_COLUMNS, rows, format: String(req.query.format || 'csv').toLowerCase() })
-}))
 
 app.get('/api/templates/export', wrap(async (req, res) => {
   const rows = templatesAll()
