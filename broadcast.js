@@ -1,4 +1,5 @@
 import { sendOne, describeSendError, emit } from './whatsapp.js'
+import { sentToday, settingsGet } from './db.js'
 
 /**
  * Placeholders: {name}, {phone}, and one per spreadsheet column letter ({A}, {B}, ...).
@@ -46,6 +47,7 @@ export const run = {
   startedAt: null,
   finishedAt: null,
   aborted: false,
+  stopReason: null,
   results: [],
 }
 
@@ -80,6 +82,7 @@ export function summary() {
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
     aborted: run.aborted,
+    stopReason: run.stopReason,
     results: run.results.slice(-300),
   }
 }
@@ -114,6 +117,8 @@ export async function start({ recipients, message, image = null, batchSize = 5, 
 
   const size = Math.max(1, Math.min(Number(batchSize) || 5, 100))
   const batches = chunk(recipients, size)
+  // The same ceiling a campaign obeys: one number, one day, however the messages are sent.
+  const cap = Math.max(1, Number(settingsGet().maxPerDay) || 500)
 
   Object.assign(run, {
     active: true,
@@ -130,6 +135,7 @@ export async function start({ recipients, message, image = null, batchSize = 5, 
     startedAt: new Date().toISOString(),
     finishedAt: null,
     aborted: false,
+    stopReason: null,
     results: [],
   })
   stopRequested = false
@@ -148,6 +154,20 @@ export async function start({ recipients, message, image = null, batchSize = 5, 
         for (const r of batches[b]) {
           if (stopRequested) {
             run.aborted = true
+            break
+          }
+          if (!dryRun && sentToday() >= cap) {
+            run.aborted = true
+            run.stopReason = 'daily-cap'
+            run.results.push({
+              jid: r.jid,
+              name: r.name,
+              ok: false,
+              error: `وصلت الحد اليومي (${cap} رسالة). الباقي مستني بكرة.`,
+              at: new Date().toISOString(),
+            })
+            run.failed += 0
+            emit('send', summary())
             break
           }
           const { text, missing } = renderMessage(message, r)
