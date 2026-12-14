@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { db, renderFields } from './db.js'
 import { renderMessage } from './broadcast.js'
-import { sendText, sendImage, emit, isOpen } from './whatsapp.js'
+import { sendText, sendImage, emit, isOpen, describeSendError } from './whatsapp.js'
 
 /**
  * Campaign engine.
@@ -190,7 +190,8 @@ export async function runCampaign(id, { dryRun = false } = {}) {
         if (dryRun) {
           await sleep(80)
         } else {
-          await sendText(`${row.phone}@s.whatsapp.net`, text)
+          // sendText resolves the jid through the socket itself; a bare phone number is enough.
+          await sendText(row.phone, text)
         }
         db.prepare(`UPDATE campaign_recipients SET status = 'sent', rendered = ?, error = NULL, sent_at = ?, updated_at = ? WHERE id = ?`).run(
           text,
@@ -199,8 +200,10 @@ export async function runCampaign(id, { dryRun = false } = {}) {
           row.id,
         )
       } catch (err) {
+        const detail = describeSendError(err)
+        console.log(`[campaign] send to ${row.phone} failed: ${detail.message} | jid=${detail.usedJid || '-'} | status=${detail.statusCode} | data=${detail.data}`)
         db.prepare(`UPDATE campaign_recipients SET status = 'failed', error = ?, rendered = ?, updated_at = ? WHERE id = ?`).run(
-          String(err?.message || err),
+          detail.usedJid ? `${detail.message} [jid: ${detail.usedJid}]` : String(detail.message),
           text,
           now(),
           row.id,
