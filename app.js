@@ -1,37 +1,50 @@
-const $ = (sel) => document.querySelector(sel)
-const $$ = (sel) => [...document.querySelectorAll(sel)]
+/* WA Control 1.0.8 — one panel for one WhatsApp number at a time. */
+const $ = (sel, root = document) => root.querySelector(sel)
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)]
 
 const state = {
   view: 'dashboard',
   status: {},
   settings: {},
+  accounts: [],
+  active: null,
   contacts: [],
-  groups: [],
-  tags: [],
-  templates: [],
+  picker: [],
   selected: new Set(),
   target: 'selected',
   groupId: '',
   image: null,
-  send: null,
+  groups: [],
+  tags: [],
+  templates: [],
+  campaigns: [],
+  preview: null,
+  readiness: null,
+  run: null,
   page: 1,
   limit: 25,
   total: 0,
-  editing: null,
+  logPage: 1,
   editingTemplate: null,
-  importFile: null,
-  importFilename: '',
-  importPreview: null,
+  editingContact: null,
+  statusImage: null,
+  isMobile: false,
 }
+
+const CLIENT_LOG_KEY = 'wa-client-log'
 
 /* ------------------------------------------------------------------ utils */
 
-// A failed fetch is the one error this page cannot report to the server, so it is kept here and
-// the native side reads it out of localStorage and writes it into the same log file.
-const CLIENT_LOG_KEY = 'wa-client-log'
+function clientLog(line) {
+  try {
+    const previous = JSON.parse(localStorage.getItem(CLIENT_LOG_KEY) || '[]')
+    previous.push(`${new Date().toISOString()} ${line}`)
+    localStorage.setItem(CLIENT_LOG_KEY, JSON.stringify(previous.slice(-120)))
+  } catch {
+    /* storage full or disabled */
+  }
+}
 
-// Sent over GET on purpose: if writes are the thing that fails, this report still reaches the
-// server and lands in the phone's log with the page's real origin in it.
 function reportToServer(fields) {
   try {
     const query = Object.entries(fields)
@@ -40,18 +53,6 @@ function reportToServer(fields) {
     fetch(`/api/diag?${query}`, { cache: 'no-store' }).catch(() => {})
   } catch {
     /* reporting must never break the page */
-  }
-}
-
-reportToServer({ event: 'page-load', origin: location.origin, href: location.href, ua: navigator.userAgent })
-
-function clientLog(line) {
-  try {
-    const previous = JSON.parse(localStorage.getItem(CLIENT_LOG_KEY) || '[]')
-    previous.push(`${new Date().toISOString()} ${line}`)
-    localStorage.setItem(CLIENT_LOG_KEY, JSON.stringify(previous.slice(-120)))
-  } catch {
-    /* storage full or disabled: the failure is already on screen */
   }
 }
 
@@ -65,10 +66,9 @@ async function api(path, { method = 'GET', body } = {}) {
     })
   } catch (err) {
     const detail = `${method} ${path} -> ${(err && err.name) || 'Error'}: ${(err && err.message) || err}`
-    clientLog(`FETCH FAILED ${detail} (origin ${location.origin})`)
-    console.error(`[api] ${detail} (origin ${location.origin})`)
-    reportToServer({ event: 'fetch-failed', method, path, origin: location.origin, error: `${(err && err.name) || 'Error'}: ${(err && err.message) || err}` })
-    toast(`مفيش اتصال بالسيرفر: ${detail}`, 'err')
+    clientLog(`FETCH FAILED ${detail}`)
+    reportToServer({ event: 'fetch-failed', method, path, error: detail })
+    toast('مفيش اتصال بالسيرفر. جرّب تاني.', 'err')
     throw err
   }
   const text = await res.text()
@@ -82,7 +82,12 @@ async function api(path, { method = 'GET', body } = {}) {
     window.location.href = '/login'
     throw new Error('unauthorized')
   }
-  if (!res.ok) throw new Error(data.error || `فشل الطلب (${res.status})`)
+  if (!res.ok) {
+    const err = new Error(data.error || `فشل الطلب (${res.status})`)
+    err.code = data.code
+    err.blocking = data.blocking
+    throw err
+  }
   return data
 }
 
@@ -95,14 +100,32 @@ function toast(message, kind = '') {
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => {
     el.hidden = true
-  }, 3600)
+  }, 3800)
 }
 
-const escapeHtml = (value) =>
+const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
 
-const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('ar-EG', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—')
-const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('ar-EG', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—')
+const pad2 = (n) => String(n).padStart(2, '0')
+const fmtDate = (iso) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`
+}
+const fmtTime = (iso) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+/** Arabic counts read wrong without this: 1 رقم، 2 رقمان، 3-10 أرقام، 11+ رقم. */
+function count(n, one, two, few, many = one) {
+  const value = Number(n) || 0
+  if (value === 1) return `${num(value)} ${one}`
+  if (value === 2) return `${two}`
+  if (value >= 3 && value <= 10) return `${num(value)} ${few}`
+  return `${num(value)} ${many}`
+}
+const num = (value) => Number(value || 0).toLocaleString('en-US')
 
 function readFile(file) {
   return new Promise((resolve, reject) => {
@@ -113,51 +136,87 @@ function readFile(file) {
   })
 }
 
-/* ------------------------------------------------------------------ modal */
+/* ------------------------------------------------------------------ sheet */
 
-function openModal(html, { wide = false } = {}) {
-  const panel = $('#modal-panel')
-  panel.className = `modal-panel${wide ? ' wide' : ''}`
-  panel.innerHTML = html
-  $('#modal').hidden = false
-  panel.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', closeModal))
+function openSheet(html) {
+  const panel = $('#sheet-panel')
+  panel.innerHTML = `<div class="sheet-grab"></div>${html}`
+  $('#sheet').hidden = false
+  panel.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', closeSheet))
 }
 
-function closeModal() {
-  $('#modal').hidden = true
-  $('#modal-panel').innerHTML = ''
+function closeSheet() {
+  $('#sheet').hidden = true
+  $('#sheet-panel').innerHTML = ''
 }
 
-$('#modal').addEventListener('click', (event) => {
-  if (event.target.id === 'modal') closeModal()
+$('#sheet').addEventListener('click', (event) => {
+  if (event.target.id === 'sheet') closeSheet()
 })
 
-/* ------------------------------------------------------------------- nav */
+function sheetShell({ title, body, foot = '' }) {
+  return `<div class="sheet-head"><h2>${esc(title)}</h2><button class="icon-btn" data-close>×</button></div>
+    <div class="sheet-body">${body}</div>${foot ? `<div class="sheet-foot">${foot}</div>` : ''}`
+}
+
+function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false, onConfirm }) {
+  openSheet(
+    sheetShell({
+      title,
+      body: `<p class="hint">${text}</p>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="confirm-yes">${esc(confirmLabel)}</button>`,
+    }),
+  )
+  $('#confirm-yes').addEventListener('click', async () => {
+    try {
+      await onConfirm()
+      closeSheet()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+  })
+}
+
+/* ------------------------------------------------------------- navigation */
+
+const TITLES = {
+  dashboard: 'لوحة التحكم',
+  contacts: 'جهات الاتصال',
+  groups: 'المجموعات',
+  templates: 'القوالب',
+  campaigns: 'الحملات',
+  send: 'الإرسال',
+  log: 'السجل',
+  account: 'الحساب',
+  more: 'المزيد',
+  none: 'WA Control',
+}
 
 function switchView(view) {
+  if (!state.active && view !== 'none') view = 'none'
   state.view = view
   $$('.nav-item').forEach((item) => item.classList.toggle('is-active', item.dataset.view === view))
-  $$('.view').forEach((section) => section.classList.toggle('is-active', section.id === `view-${view}`))
-  if (view === 'dashboard') loadDashboard()
-  if (view === 'contacts') loadContacts()
-  if (view === 'groups') loadGroupsView()
-  if (view === 'templates') renderTemplates()
-  if (view === 'campaigns') loadCampaigns()
-  if (view === 'log') loadLog()
-  if (view === 'account') loadProfile()
+  $$('.tab').forEach((item) => item.classList.toggle('is-active', item.dataset.view === view))
+  $$('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.view === view))
+  $('#mobile-title').textContent = TITLES[view] || 'WA Control'
+  $('#scroll').scrollTop = 0
+  renderView(view)
 }
 
-$('#nav').addEventListener('click', (event) => {
-  const item = event.target.closest('.nav-item')
-  if (item) switchView(item.dataset.view)
-})
+function renderView(view) {
+  if (view === 'none') return renderNoAccount()
+  if (view === 'dashboard') return loadDashboard()
+  if (view === 'contacts') return loadContacts()
+  if (view === 'groups') return loadGroupsView()
+  if (view === 'templates') return renderTemplates()
+  if (view === 'campaigns') return loadCampaigns()
+  if (view === 'send') return loadSendView()
+  if (view === 'log') return loadLog()
+  if (view === 'account') return loadAccountView()
+  if (view === 'more') return renderMore()
+}
 
-document.addEventListener('click', (event) => {
-  const goto = event.target.closest('[data-goto]')
-  if (goto) switchView(goto.dataset.goto)
-})
-
-/* ---------------------------------------------------------------- status */
+/* ----------------------------------------------------------------- status */
 
 const STATUS_TEXT = {
   idle: ['غير متصل', ''],
@@ -173,17 +232,27 @@ function renderStatus() {
   const [label, cls] = STATUS_TEXT[s.status] || STATUS_TEXT.idle
   $('#status-text').textContent = label
   $('#status-chip .dot').className = `dot ${cls}`
-  $('#side-number').textContent = s.me?.number ? `+${s.me.number}` : ''
-  if (s.qr) {
-    $('#qr').src = s.qr
-    $('#qr').hidden = false
-    $('#qr-empty').hidden = true
-  } else {
-    $('#qr').hidden = true
-    $('#qr-empty').hidden = false
-    $('#qr-empty').textContent = s.status === 'open' ? 'متصل بالفعل' : 'مفيش كود'
+  $('#mobile-dot').className = `dot ${cls}`
+  const active = (state.accounts || []).find((a) => a.id === state.active)
+  const name = active ? active.label : 'مفيش حساب'
+  const number = active?.number ? `+${active.number}` : s.me?.number ? `+${s.me.number}` : active ? 'الرقم لسه مش معروف' : 'افتح رقم للبدء'
+  $('#account-name').textContent = name
+  $('#account-number').textContent = number
+  $('#account-initial').textContent = active?.number ? active.number.slice(-2) : (name || '؟').trim().charAt(0)
+  $('#mobile-account-label').textContent = active?.number ? `+${active.number}` : name
+
+  if ($('#qr')) {
+    if (s.qr) {
+      $('#qr').src = s.qr
+      $('#qr').hidden = false
+      $('#qr-empty').hidden = true
+    } else {
+      $('#qr').hidden = true
+      $('#qr-empty').hidden = false
+      $('#qr-empty').textContent = s.status === 'open' ? 'متصل بالفعل' : 'مفيش كود'
+    }
+    if (s.pairingCode) $('#pair-code').textContent = s.pairingCode
   }
-  if (s.pairingCode) $('#pair-code').textContent = s.pairingCode
 }
 
 async function refreshState() {
@@ -191,105 +260,186 @@ async function refreshState() {
     const data = await api('/api/state')
     state.status = data
     state.settings = data.settings || {}
+    state.accounts = data.accounts || []
+    state.active = data.active || null
     renderStatus()
     applySettings()
-    renderSendState(data.send)
+    if (state.view === 'none' && state.active) switchView('dashboard')
+    if (state.view !== 'none' && !state.active) switchView('none')
   } catch {
-    /* ignore */
+    /* the toast already said it */
   }
 }
 
 function applySettings() {
   const s = state.settings || {}
-  if (!$('#batch-size').value) $('#batch-size').value = s.batchSize ?? 5
-  if (!$('#batch-pause').value) $('#batch-pause').value = s.batchPauseSec ?? 60
-  if (!$('#delay-min').value) $('#delay-min').value = s.delayMin ?? 8
-  if (!$('#delay-max').value) $('#delay-max').value = s.delayMax ?? 20
-  renderPlan()
+  const set = (sel, value) => {
+    const el = $(sel)
+    if (el && !el.value) el.value = value
+  }
+  set('#batch-size', s.batchSize ?? 5)
+  set('#batch-pause', s.batchPauseSec ?? 60)
+  set('#delay-min', s.delayMin ?? 8)
+  set('#delay-max', s.delayMax ?? 20)
 }
 
-/* ------------------------------------------------------------- dashboard */
+/* ---------------------------------------------------------------- accounts */
 
-async function loadDashboard() {
-  try {
-    const data = await api('/api/dashboard')
-    const c = data.campaigns || {}
-    const cards = [
-      ['جهات الاتصال', data.totalContacts, `${data.last7} في آخر 7 أيام`],
-      ['المجموعات', data.groups, `${data.tags} وسم`],
-      ['VIP', data.vipContacts, 'داخل مجموعات VIP'],
-      ['موافقون', data.withConsent, `${data.dncCount} في Do Not Contact`],
-      ['الحملات', c.campaigns ?? 0, `${c.completedCampaigns ?? 0} مكتملة · ${c.runningCampaigns ?? 0} شغالة`],
-      ['رسائل تمت', c.messagesSent ?? 0, `${c.messagesFailed ?? 0} فشلت`],
-      ['نسبة النجاح', c.successRate == null ? '—' : `${c.successRate}%`, `${c.messagesPending ?? 0} في الانتظار`],
-    ]
-    $('#stats').innerHTML = cards
-      .map(
-        ([label, value, sub]) =>
-          `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`,
-      )
-      .join('')
+async function renderNoAccount() {
+  const list = state.accounts || []
+  $('#none-accounts').innerHTML = list.length
+    ? `<div class="card-head"><h2>أرقام محفوظة</h2><span class="hint">${list.length}</span></div>
+       <div class="list">${list
+         .map(
+           (a) => `<div class="item">
+             <div class="item-body">
+               <div class="item-title">${esc(a.label)}</div>
+               <div class="item-sub">${a.number ? `+${esc(a.number)}` : a.session ? 'جلسة محفوظة' : 'مش مربوط'}</div>
+             </div>
+             <div class="item-end"><button class="btn btn-primary btn-sm" data-act="open-account" data-id="${a.id}">فتح</button></div>
+           </div>`,
+         )
+         .join('')}</div>`
+    : '<div class="empty">مفيش أرقام محفوظة بعد.</div>'
+}
 
-    const max = Math.max(...data.byDay.map((d) => d.n), 1)
-    $('#chart').innerHTML = data.byDay.length
-      ? data.byDay
-          .map((d) => {
-            const h = Math.max(4, Math.round((d.n / max) * 100))
-            return `<div class="chart-bar${d.n === max ? ' is-high' : ''}" style="height:${h}%"><span>${d.day.slice(5)}</span></div>`
-          })
-          .join('')
-      : '<div class="empty">مفيش بيانات بعد.</div>'
+function openAccountsSheet() {
+  const list = state.accounts || []
+  const rows = list
+    .map(
+      (a) => `<div class="item">
+        <div class="item-body">
+          <div class="item-title">${esc(a.label)} ${a.id === state.active ? '<span class="pill pill-ok">مفتوح</span>' : ''}</div>
+          <div class="item-sub">${a.number ? `+${esc(a.number)}` : a.session ? 'جلسة محفوظة' : 'مش مربوط'}</div>
+        </div>
+        <div class="item-actions">
+          ${a.id === state.active ? '' : `<button data-act="open-account" data-id="${a.id}">فتح</button>`}
+          <button data-act="rename-account" data-id="${a.id}">اسم</button>
+          <button class="danger" data-act="delete-account" data-id="${a.id}">حذف</button>
+        </div>
+      </div>`,
+    )
+    .join('')
+  openSheet(
+    sheetShell({
+      title: 'الحسابات',
+      body: `<div class="list">${rows || '<div class="empty">مفيش أرقام محفوظة.</div>'}</div>
+        <p class="hint">كل رقم له بياناته لوحده. لما تقفل الحساب الأداة بترجع فاضية.</p>`,
+      foot: `<button class="btn btn-ghost" data-act="close-account">قفل الحساب</button><button class="btn btn-primary" data-act="new-account">إضافة رقم</button>`,
+    }),
+  )
+}
 
-    $('#activity').innerHTML = data.recentActivity.length
-      ? data.recentActivity
-          .map((a) => `<li><span>${escapeHtml(a.detail || a.kind)}</span><span class="when">${fmtTime(a.at)}</span></li>`)
-          .join('')
-      : '<li class="hint">مفيش نشاط بعد.</li>'
-
-    const ops = c.recentOperations || []
-    if (ops.length) {
-      $('#activity').innerHTML = ops
-        .map(
-          (o) => `<li><span>${escapeHtml(o.name || o.phone)} · ${escapeHtml(o.campaign_name || '')} · ${escapeHtml(logStatusLabel(o.status))}</span><span class="when">${fmtTime(o.updated_at)}</span></li>`,
-        )
-        .join('')
+function newAccountSheet() {
+  openSheet(
+    sheetShell({
+      title: 'رقم جديد',
+      body: `<label>اسم الحساب<input id="new-acc-label" class="field" placeholder="مثال: رقم المتجر" /></label>
+        <p class="hint">بعد الإضافة هتفتح الحساب وتمسح كود الـ QR من واتساب على الموبايل.</p>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="new-acc-save">إضافة وفتح</button>`,
+    }),
+  )
+  $('#new-acc-save').addEventListener('click', async () => {
+    try {
+      const label = $('#new-acc-label').value.trim()
+      const { account } = await api('/api/accounts', { method: 'POST', body: { label } })
+      await openAccount(account.id)
+    } catch (err) {
+      toast(err.message, 'err')
     }
+  })
+}
 
-    $('#recent-contacts').innerHTML = data.recentContacts.length
-      ? `<thead><tr><th>الاسم</th><th>الرقم</th><th>المصدر</th><th>أضيف في</th></tr></thead><tbody>${data.recentContacts
-          .map(
-            (c) =>
-              `<tr><td>${escapeHtml(c.name || '—')}</td><td class="num">+${escapeHtml(c.phone)}</td><td class="muted-cell">${escapeHtml(c.source)}</td><td class="muted-cell">${fmtDate(c.createdAt)}</td></tr>`,
-          )
-          .join('')}</tbody>`
-      : '<tbody><tr><td class="muted-cell">مفيش جهات اتصال بعد.</td></tr></tbody>'
+async function openAccount(id) {
+  closeSheet()
+  try {
+    await api(`/api/accounts/${id}/open`, { method: 'POST' })
+    state.selected.clear()
+    state.editingTemplate = null
+    await refreshState()
+    await loadLookups()
+    switchView('dashboard')
+    toast('الحساب اتفتح.')
   } catch (err) {
     toast(err.message, 'err')
   }
 }
 
-/* -------------------------------------------------------------- contacts */
+/* --------------------------------------------------------------- dashboard */
 
-async function loadContacts() {
-  const params = new URLSearchParams({
-    q: $('#c-search').value.trim(),
-    sort: $('#c-sort').value,
-    page: state.page,
-    limit: state.limit,
-  })
+async function loadDashboard() {
+  try {
+    const data = await api('/api/dashboard')
+    const c = data.campaigns || {}
+    const log = data.log || {}
+    const daily = data.daily || { sent: 0, cap: 200 }
+    $('#dash-sub').textContent = `${num(data.totalContacts)} رقم في الحساب ده.`
+
+    $('#dash-stats').innerHTML = [
+      ['جهات الاتصال', num(data.totalContacts), `${num(data.last7)} في آخر 7 أيام`],
+      ['VIP', num(data.vipContacts), `${num(data.groups)} مجموعة`],
+      ['اتبعت النهاردة', num(log.todaySent), `من ${num(daily.cap)}`],
+      ['فشل النهاردة', num(log.todayFailed), `${num(log.pending)} في الانتظار`],
+    ]
+      .map(([label, value, sub]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`)
+      .join('')
+
+    const pct = daily.cap ? Math.min(100, Math.round((daily.sent / daily.cap) * 100)) : 0
+    $('#dash-daily').innerHTML = `
+      <div class="card-head"><h2>حد الإرسال اليومي</h2><span class="hint">${num(daily.sent)} / ${num(daily.cap)}</span></div>
+      <div class="bar${pct > 85 ? ' is-high' : ''}"><i style="width:${pct}%"></i></div>
+      <p class="hint" style="margin-top:8px">${
+        daily.sent >= daily.cap ? 'وصلت الحد النهاردة. الإرسال بيكمل بكرة.' : `فاضل ${num(Math.max(0, daily.cap - daily.sent))} رسالة النهاردة.`
+      }</p>`
+
+    const recent = data.recentContacts || []
+    $('#dash-contacts').innerHTML = recent.length
+      ? `<div class="list">${recent
+          .map(
+            (row) => `<div class="item"><div class="item-body">
+              <div class="item-title">${esc(row.name || 'بدون اسم')}</div>
+              <div class="item-sub">+${esc(row.phone)}</div></div>
+              <div class="item-end"><span class="hint">${fmtDate(row.createdAt)}</span></div></div>`,
+          )
+          .join('')}</div>`
+      : '<div class="empty">مفيش أرقام بعد.</div>'
+
+    const ops = c.recentOperations || []
+    $('#dash-activity').innerHTML = ops.length
+      ? ops
+          .slice(0, 6)
+          .map(
+            (o) => `<li><span>${esc(o.name || o.phone)} · ${esc(logStatusLabel(o.status))}</span><span class="when">${fmtTime(o.updated_at)}</span></li>`,
+          )
+          .join('')
+      : '<li class="hint">مفيش عمليات بعد.</li>'
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+/* ---------------------------------------------------------------- contacts */
+
+function contactQuery(extra = {}) {
+  const params = new URLSearchParams({ q: $('#c-search').value.trim(), sort: $('#c-sort').value })
   if ($('#c-group').value) params.set('group', $('#c-group').value)
   if ($('#c-tag').value) params.set('tag', $('#c-tag').value)
-  if ($('#c-consent').value) params.set('consent', $('#c-consent').value)
   if ($('#c-dnc').value) params.set('dnc', $('#c-dnc').value)
+  for (const [key, value] of Object.entries(extra)) params.set(key, value)
+  return params
+}
 
+async function loadContacts() {
+  const params = contactQuery({ page: state.page, limit: state.limit })
   try {
     const data = await api(`/api/contacts?${params}`)
     state.contacts = data.contacts
     state.total = data.total
-    renderContactsTable()
+    renderContacts()
     const from = data.total ? (data.page - 1) * data.limit + 1 : 0
     const to = Math.min(data.page * data.limit, data.total)
-    $('#contacts-info').textContent = `${from}–${to} من ${data.total}`
+    $('#contacts-info').textContent = `${num(from)}–${num(to)} من ${num(data.total)}`
+    $('#contacts-sub').textContent = `${num(data.total)} رقم محفوظ في الحساب ده.`
     $('#c-prev').disabled = data.page <= 1
     $('#c-next').disabled = to >= data.total
   } catch (err) {
@@ -297,146 +447,69 @@ async function loadContacts() {
   }
 }
 
-function renderContactsTable() {
-  const table = $('#contacts-table')
-  if (!state.contacts.length) {
-    table.innerHTML = '<tbody><tr><td class="empty">مفيش نتائج.</td></tr></tbody>'
+function renderContacts() {
+  const rows = state.contacts
+  if (!rows.length) {
+    $('#contacts-list').innerHTML = '<div class="empty">مفيش نتائج.</div>'
     return
   }
-  table.innerHTML = `
-    <thead><tr><th>الاسم</th><th>الرقم</th><th>الوسوم</th><th>المجموعات</th><th>الموافقة</th><th>المصدر</th><th>أضيف في</th><th></th></tr></thead>
-    <tbody>
-      ${state.contacts
-        .map(
-          (c) => `<tr>
-        <td>${escapeHtml(c.name || '—')}${c.dnc ? ' <span class="pill-tag pill-off">DNC</span>' : ''}</td>
-        <td class="num">+${escapeHtml(c.phone)}${c.altPhone ? `<div class="muted-cell">بديل: ${escapeHtml(c.altPhone)}</div>` : ''}</td>
-        <td>${c.tags.map((t) => `<span class="pill-tag">${escapeHtml(t.name)}</span>`).join('') || '<span class="muted-cell">—</span>'}</td>
-        <td>${c.groups.map((g) => `<span class="pill-tag${g.vip ? ' pill-ok' : ''}">${escapeHtml(g.name)}</span>`).join('') || '<span class="muted-cell">—</span>'}</td>
-        <td>${c.consent ? `<span class="pill-tag pill-ok">موافق</span>` : `<span class="pill-tag pill-warn">غير موافق</span>`}</td>
-        <td class="muted-cell">${escapeHtml(c.source)}</td>
-        <td class="muted-cell">${fmtDate(c.createdAt)}</td>
-        <td><div class="row-actions">
-          <button data-edit="${c.id}">تعديل</button>
-          <button data-dnc="${c.id}">${c.dnc ? 'إلغاء DNC' : 'DNC'}</button>
-          <button class="danger" data-del="${c.id}">حذف</button>
-        </div></td>
-      </tr>`,
-        )
-        .join('')}
-    </tbody>`
+  $('#contacts-list').innerHTML = rows
+    .map((c) => {
+      const meta = [c.tags.map((t) => t.name).join(' · '), c.groups.map((g) => g.name).join(' · ')].filter(Boolean).join(' — ')
+      return `<div class="item">
+        <div class="item-body">
+          <div class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">DNC</span>' : ''}</div>
+          <div class="item-sub">+${esc(c.phone)}</div>
+          ${meta ? `<div class="item-sub ar">${esc(meta)}</div>` : ''}
+        </div>
+        <div class="item-actions">
+          <button data-act="edit-contact" data-id="${c.id}">تعديل</button>
+          <button data-act="toggle-dnc" data-id="${c.id}">${c.dnc ? 'إلغاء DNC' : 'DNC'}</button>
+          <button class="danger" data-act="delete-contact" data-id="${c.id}">حذف</button>
+        </div>
+      </div>`
+    })
+    .join('')
 }
 
-$('#c-search').addEventListener('input', () => {
-  state.page = 1
-  clearTimeout(window.__searchTimer)
-  window.__searchTimer = setTimeout(loadContacts, 250)
-})
-;['#c-sort', '#c-group', '#c-tag', '#c-consent', '#c-dnc'].forEach((sel) => {
-  $(sel).addEventListener('change', () => {
-    state.page = 1
-    loadContacts()
-  })
-})
-$('#c-prev').addEventListener('click', () => {
-  if (state.page > 1) {
-    state.page -= 1
-    loadContacts()
-  }
-})
-$('#c-next').addEventListener('click', () => {
-  state.page += 1
-  loadContacts()
-})
-
-$('#contacts-table').addEventListener('click', async (event) => {
-  const edit = event.target.closest('[data-edit]')
-  const del = event.target.closest('[data-del]')
-  const dnc = event.target.closest('[data-dnc]')
-  if (edit) openContactModal(Number(edit.dataset.edit))
-  if (dnc) {
-    const contact = state.contacts.find((c) => c.id === Number(dnc.dataset.dnc))
-    try {
-      await api(`/api/contacts/${contact.id}`, { method: 'PATCH', body: { dnc: !contact.dnc, dncReason: contact.dnc ? '' : 'طلب إيقاف الرسائل' } })
-      toast(contact.dnc ? 'اتشال من DNC.' : 'اتضاف لـ Do Not Contact.', 'ok')
-      loadContacts()
-    } catch (err) {
-      toast(err.message, 'err')
-    }
-  }
-  if (del) {
-    const contact = state.contacts.find((c) => c.id === Number(del.dataset.del))
-    openModal(`
-      <div class="modal-head"><h2>حذف جهة اتصال</h2><button class="icon-btn" data-close>×</button></div>
-      <div class="modal-body"><p>هتحذف <strong>${escapeHtml(contact.name || contact.phone)}</strong> نهائي. مش هينفع ترجع.</p></div>
-      <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-danger" id="confirm-del">حذف</button></div>
-    `)
-    $('#confirm-del').addEventListener('click', async () => {
-      try {
-        await api(`/api/contacts/${contact.id}`, { method: 'DELETE' })
-        closeModal()
-        toast('اتحذفت.', 'ok')
-        loadContacts()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-    })
-  }
-})
-
-function openContactModal(id = null) {
-  const contact = id ? state.contacts.find((c) => c.id === id) : null
+function contactFormSheet(contact = null) {
   const tags = (contact?.tags || []).map((t) => t.name)
-  openModal(
-    `
-    <div class="modal-head"><h2>${contact ? 'تعديل جهة اتصال' : 'جهة اتصال جديدة'}</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <div class="form-grid">
-        <label>الاسم<input id="f-name" class="field" value="${escapeHtml(contact?.name || '')}" /></label>
-        <label>الرقم<input id="f-phone" class="field" inputmode="numeric" value="${escapeHtml(contact?.phone || '')}" ${contact ? '' : 'placeholder="01001234567"'} /></label>
-        <label>رقم بديل<input id="f-alt" class="field" inputmode="numeric" value="${escapeHtml(contact?.altPhone || '')}" /></label>
-        <label>المصدر<input class="field" value="${escapeHtml(contact?.source || 'manual')}" disabled /></label>
-      </div>
-      <h3>الوسوم</h3>
-      <div class="tag-input" id="tag-box"></div>
-      <div class="row"><input id="f-tag" class="field slim" placeholder="وسم جديد" /><button class="btn btn-quiet" id="add-tag">إضافة</button></div>
-      <h3>الموافقة</h3>
-      <label class="check"><input type="checkbox" id="f-consent" ${contact?.consent ? 'checked' : ''} /> موافق على استقبال الرسائل</label>
-      <div class="row"><input id="f-consent-source" class="field" placeholder="مصدر الموافقة (مثال: طلب على واتساب)" value="${escapeHtml(contact?.consentSource || '')}" /></div>
-      <h3>ملاحظات</h3>
-      <textarea id="f-notes" class="field textarea" rows="2">${escapeHtml(contact?.notes || '')}</textarea>
-      <div class="modal-error" id="f-error"></div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>إلغاء</button>
-      <button class="btn btn-primary" id="save-contact">${contact ? 'حفظ التعديلات' : 'إضافة'}</button>
-    </div>
-  `,
+  openSheet(
+    sheetShell({
+      title: contact ? 'تعديل رقم' : 'رقم جديد',
+      body: `<div class="form-grid">
+          <label>الاسم<input id="f-name" class="field" value="${esc(contact?.name || '')}" /></label>
+          <label>الرقم<input id="f-phone" class="field" inputmode="tel" dir="ltr" value="${esc(contact?.phone || '')}" placeholder="201001234567" /></label>
+          <label>رقم بديل<input id="f-alt" class="field" inputmode="tel" dir="ltr" value="${esc(contact?.altPhone || '')}" /></label>
+        </div>
+        <h3 style="font-size:13px;margin:16px 0 6px">الوسوم</h3>
+        <div class="row" id="tag-box"></div>
+        <div class="row"><input id="f-tag" class="field slim" placeholder="وسم جديد" /><button class="btn btn-quiet btn-sm" id="add-tag">إضافة</button></div>
+        <h3 style="font-size:13px;margin:16px 0 6px">ملاحظات</h3>
+        <textarea id="f-notes" class="field textarea" rows="2">${esc(contact?.notes || '')}</textarea>
+        <div class="form-error" id="f-error"></div>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="save-contact">${contact ? 'حفظ' : 'إضافة'}</button>`,
+    }),
   )
 
-  const tagBox = $('#tag-box')
   const drawTags = () => {
-    tagBox.innerHTML = tags.length
-      ? tags.map((t, i) => `<span class="tag-chip">${escapeHtml(t)}<button data-i="${i}">×</button></span>`).join('')
+    $('#tag-box').innerHTML = tags.length
+      ? tags.map((t, i) => `<span class="pill">${esc(t)} <button class="icon-btn" style="font-size:14px" data-tag-i="${i}">×</button></span>`).join('')
       : '<span class="hint">مفيش وسوم</span>'
   }
   drawTags()
-
-  tagBox.addEventListener('click', (event) => {
-    const btn = event.target.closest('[data-i]')
+  $('#tag-box').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-tag-i]')
     if (!btn) return
-    tags.splice(Number(btn.dataset.i), 1)
+    tags.splice(Number(btn.dataset.tagI), 1)
     drawTags()
   })
-
   $('#add-tag').addEventListener('click', () => {
     const value = $('#f-tag').value.trim()
-    if (!value) return
-    if (!tags.includes(value)) tags.push(value)
+    if (value && !tags.includes(value)) tags.push(value)
     $('#f-tag').value = ''
     drawTags()
   })
-
   $('#save-contact').addEventListener('click', async () => {
     const body = {
       name: $('#f-name').value.trim(),
@@ -444,77 +517,36 @@ function openContactModal(id = null) {
       altPhone: $('#f-alt').value.trim(),
       notes: $('#f-notes').value,
       tags,
-      consent: $('#f-consent').checked,
-      consentSource: $('#f-consent-source').value.trim(),
     }
     try {
       if (contact) await api(`/api/contacts/${contact.id}`, { method: 'PATCH', body })
       else await api('/api/contacts', { method: 'POST', body })
-      closeModal()
-      toast(contact ? 'اتحفظت التعديلات.' : 'اتضافت جهة الاتصال.', 'ok')
-      await loadContacts()
-      await loadLookups()
+      closeSheet()
+      toast(contact ? 'اتحفظ.' : 'اتضاف الرقم.', 'ok')
+      await Promise.all([loadContacts(), loadLookups()])
     } catch (err) {
       $('#f-error').textContent = err.message
     }
   })
 }
 
-$('#btn-new-contact').addEventListener('click', () => openContactModal(null))
-
-$('#btn-duplicates').addEventListener('click', async () => {
-  try {
-    const { groups } = await api('/api/duplicates')
-    openModal(
-      `
-      <div class="modal-head"><h2>الأرقام المكررة</h2><button class="icon-btn" data-close>×</button></div>
-      <div class="modal-body">
-        ${groups.length ? groups
-          .map(
-            (g) => `<div class="dup-row">
-              <div class="hint">${g.contacts.map((c) => escapeHtml(c.name || c.phone)).join(' · ')}</div>
-              <div class="row">${g.contacts.map((c, i) => `<button class="btn btn-quiet" data-merge="${c.id}" data-drop="${g.contacts[1 - i]?.id ?? ''}">احتفظ بـ ${escapeHtml(c.name || c.phone)}</button>`).join('')}</div>
-            </div>`,
-          )
-          .join('') : '<div class="empty">مفيش تكرار.</div>'}
-      </div>
-      <div class="modal-foot"><button class="btn btn-ghost" data-close>إغلاق</button></div>
-    `,
-    )
-    $('#modal-panel').addEventListener('click', async (event) => {
-      const btn = event.target.closest('[data-merge]')
-      if (!btn) return
-      try {
-        await api(`/api/contacts/${btn.dataset.merge}/merge`, { method: 'POST', body: { dropId: Number(btn.dataset.drop) } })
-        closeModal()
-        toast('اتدمجوا.', 'ok')
-        loadContacts()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-    })
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-async function loadLookups() {
-  try {
-    const [groups, tags] = await Promise.all([api('/api/groups'), api('/api/tags')])
-    state.groups = groups.groups
-    state.tags = tags.tags
-    $('#c-group').innerHTML = `<option value="">كل المجموعات</option>${state.groups
-      .map((g) => `<option value="${g.id}">${escapeHtml(g.name)} (${g.count})</option>`)
-      .join('')}`
-    $('#c-tag').innerHTML = `<option value="">كل الوسوم</option>${state.tags
-      .map((t) => `<option value="${t.id}">${escapeHtml(t.name)}</option>`)
-      .join('')}`
-  } catch {
-    /* ignore */
-  }
+function exportMenu(kind) {
+  const base = kind === 'contacts' ? '/api/contacts/export' : kind === 'templates' ? '/api/templates/export' : '/api/log/export'
+  const extra = kind === 'contacts' ? `?${contactQuery()}` : ''
+  const joiner = extra ? '&' : '?'
+  openSheet(
+    sheetShell({
+      title: 'تصدير',
+      body: `<div class="list">
+        <div class="item"><div class="item-body"><div class="item-title">CSV</div><div class="item-sub ar">يفتح في إكسل وأي برنامج جداول</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="${base}${extra}${joiner}format=csv">تنزيل</button></div></div>
+        <div class="item"><div class="item-body"><div class="item-title">Excel</div><div class="item-sub ar">ملف xlsx منسق</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="${base}${extra}${joiner}format=xlsx">تنزيل</button></div></div>
+        <div class="item"><div class="item-body"><div class="item-title">JSON</div><div class="item-sub ar">نسخة كاملة للنسخ الاحتياطي</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="${base}${extra}${joiner}format=json">تنزيل</button></div></div>
+      </div>`,
+    }),
+  )
 }
 
-/* ---------------------------------------------------------------- groups */
+/* ------------------------------------------------------------------ groups */
 
 async function loadGroupsView() {
   try {
@@ -530,123 +562,61 @@ async function loadGroupsView() {
 
 function renderGroups() {
   const el = $('#group-list')
-  el.innerHTML = state.groups.length
-    ? state.groups
-        .map(
-          (g) => `<div class="group-item">
-            <div class="group-head">
-              <div>
-                <div class="group-name">${escapeHtml(g.name)}${g.vip ? '<span class="tag">VIP</span>' : ''}</div>
-                <div class="group-meta">${g.count} جهة اتصال</div>
-              </div>
-              <div class="group-actions">
-                <button class="btn btn-quiet" data-members="${g.id}">الأعضاء</button>
-                <button class="btn btn-quiet" data-tag="${g.id}">وسم الكل</button>
-                <button class="btn btn-quiet" data-move="${g.id}">نقل أعضاء</button>
-                <button class="btn btn-quiet" data-vip="${g.id}">${g.vip ? 'إلغاء VIP' : 'VIP'}</button>
-                <button class="btn btn-quiet" data-rename="${g.id}">تعديل الاسم</button>
-                <button class="btn btn-quiet" data-del="${g.id}">حذف</button>
-              </div>
-            </div>
-          </div>`,
-        )
-        .join('')
-    : '<div class="empty">مفيش مجموعات بعد.</div>'
+  if (!state.groups.length) {
+    el.innerHTML = '<div class="card"><div class="empty">مفيش مجموعات بعد.</div></div>'
+    return
+  }
+  el.innerHTML = state.groups
+    .map(
+      (g) => `<div class="card" style="margin-bottom:8px;padding:12px 14px">
+        <div class="card-head" style="margin:0">
+          <div>
+            <div class="item-title">${esc(g.name)} ${g.vip ? '<span class="pill pill-ok">VIP</span>' : ''}</div>
+            <div class="item-sub ar">${num(g.count)} رقم</div>
+          </div>
+          <div class="item-actions">
+            <button data-act="group-members" data-id="${g.id}">الأعضاء</button>
+            <button data-act="group-vip" data-id="${g.id}">${g.vip ? 'إلغاء VIP' : 'VIP'}</button>
+            <button data-act="group-rename" data-id="${g.id}">اسم</button>
+            <button class="danger" data-act="group-delete" data-id="${g.id}">حذف</button>
+          </div>
+        </div>
+      </div>`,
+    )
+    .join('')
 }
 
 function renderGroupSelects() {
-  const options = state.groups.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}${g.vip ? ' · VIP' : ''} (${g.count})</option>`).join('')
-  $('#group-select').innerHTML = options
-  if (state.groupId) $('#group-select').value = state.groupId
+  const options = state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}${g.vip ? ' · VIP' : ''} (${g.count})</option>`).join('')
+  if ($('#group-select')) $('#group-select').innerHTML = options
+  if ($('#c-group')) {
+    const current = $('#c-group').value
+    $('#c-group').innerHTML = `<option value="">كل المجموعات</option>${options}`
+    if (current) $('#c-group').value = current
+  }
+  if (state.groupId && $('#group-select')) $('#group-select').value = state.groupId
 }
 
-$('#btn-create-group').addEventListener('click', async () => {
-  const name = $('#new-group-name').value.trim()
-  if (!name) return toast('اكتب اسم المجموعة.', 'err')
-  try {
-    await api('/api/groups', { method: 'POST', body: { name, vip: $('#new-group-vip').checked } })
-    $('#new-group-name').value = ''
-    $('#new-group-vip').checked = false
-    await loadGroupsView()
-    toast('اتعملت المجموعة.', 'ok')
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-$('#group-list').addEventListener('click', async (event) => {
-  const vip = event.target.closest('[data-vip]')
-  const del = event.target.closest('[data-del]')
-  const rename = event.target.closest('[data-rename]')
-  const members = event.target.closest('[data-members]')
-  const group = (id) => state.groups.find((g) => g.id === Number(id))
-
-  try {
-    if (vip) {
-      const g = group(vip.dataset.vip)
-      await api(`/api/groups/${g.id}`, { method: 'PATCH', body: { vip: !g.vip } })
-      await loadGroupsView()
-    }
-    if (rename) {
-      const g = group(rename.dataset.rename)
-      openModal(`
-        <div class="modal-head"><h2>اسم المجموعة</h2><button class="icon-btn" data-close>×</button></div>
-        <div class="modal-body"><input id="g-name" class="field" value="${escapeHtml(g.name)}" /></div>
-        <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="g-save">حفظ</button></div>
-      `)
-      $('#g-save').addEventListener('click', async () => {
-        await api(`/api/groups/${g.id}`, { method: 'PATCH', body: { name: $('#g-name').value.trim() } })
-        closeModal()
-        loadGroupsView()
-      })
-    }
-    if (del) {
-      const g = group(del.dataset.del)
-      openModal(`
-        <div class="modal-head"><h2>حذف المجموعة</h2><button class="icon-btn" data-close>×</button></div>
-        <div class="modal-body"><p>حذف <strong>${escapeHtml(g.name)}</strong>؟ جهات الاتصال نفسها مش هتتحذف.</p></div>
-        <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-danger" id="g-del">حذف</button></div>
-      `)
-      $('#g-del').addEventListener('click', async () => {
-        await api(`/api/groups/${g.id}`, { method: 'DELETE' })
-        closeModal()
-        loadGroupsView()
-      })
-    }
-    if (members) await openMembersModal(group(members.dataset.members))
-    const tagBtn = event.target.closest('[data-tag]')
-    const moveBtn = event.target.closest('[data-move]')
-    if (tagBtn) await openGroupTagModal(group(tagBtn.dataset.tag))
-    if (moveBtn) await openGroupMoveModal(group(moveBtn.dataset.move))
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-async function openMembersModal(group) {
+async function openMembersSheet(group) {
   const data = await api('/api/contacts?limit=500&sort=name')
-  const inGroup = new Set((await api(`/api/groups/${group.id}`)).group.contactIds)
-  openModal(
-    `
-    <div class="modal-head"><h2>أعضاء ${escapeHtml(group.name)}</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <input id="m-search" class="field" placeholder="ابحث" />
-      <div class="contact-list tall" id="m-list"></div>
-    </div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إغلاق</button><button class="btn btn-primary" id="m-save">حفظ الأعضاء</button></div>
-  `,
-    { wide: true },
+  const full = await api(`/api/groups/${group.id}`)
+  const chosen = new Set(full.group.contactIds)
+  openSheet(
+    sheetShell({
+      title: `أعضاء ${group.name}`,
+      body: `<input id="m-search" class="field" placeholder="ابحث" />
+        <div class="list picker" id="m-list"></div>`,
+      foot: `<button class="btn btn-ghost" data-close>إغلاق</button><button class="btn btn-primary" id="m-save">حفظ</button>`,
+    }),
   )
-
-  const chosen = new Set(inGroup)
   const draw = () => {
     const q = ($('#m-search').value || '').toLowerCase()
     const rows = data.contacts.filter((c) => !q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q))
     $('#m-list').innerHTML = rows.length
       ? rows
           .map(
-            (c) => `<label class="contact"><input type="checkbox" data-id="${c.id}" ${chosen.has(c.id) ? 'checked' : ''} />
-              <span class="name">${escapeHtml(c.name || '—')}</span><span class="num">+${escapeHtml(c.phone)}</span></label>`,
+            (c) => `<label class="item pick"><input type="checkbox" data-id="${c.id}" ${chosen.has(c.id) ? 'checked' : ''} />
+              <span class="item-body"><span class="item-title">${esc(c.name || 'بدون اسم')}</span><span class="item-sub">+${esc(c.phone)}</span></span></label>`,
           )
           .join('')
       : '<div class="empty">مفيش نتائج.</div>'
@@ -661,13 +631,13 @@ async function openMembersModal(group) {
   })
   $('#m-save').addEventListener('click', async () => {
     await api(`/api/groups/${group.id}`, { method: 'PATCH', body: { contactIds: [...chosen] } })
-    closeModal()
-    loadGroupsView()
+    closeSheet()
     toast('اتحفظ الأعضاء.', 'ok')
+    loadGroupsView()
   })
 }
 
-/* ------------------------------------------------------------- templates */
+/* --------------------------------------------------------------- templates */
 
 async function loadTemplates() {
   try {
@@ -681,86 +651,41 @@ async function loadTemplates() {
 }
 
 function renderTplChips() {
-  $('#tpl-chips').innerHTML = state.templates.map((t) => `<button class="chip" data-tpl="${t.id}">${escapeHtml(t.name)}</button>`).join('')
+  $('#tpl-chips').innerHTML = state.templates
+    .slice(0, 8)
+    .map((t) => `<button class="chip" data-act="use-tpl" data-id="${t.id}">${esc(t.name)}</button>`)
+    .join('')
 }
-
-$('#tpl-chips').addEventListener('click', (event) => {
-  const chip = event.target.closest('[data-tpl]')
-  if (!chip) return
-  const template = state.templates.find((t) => t.id === Number(chip.dataset.tpl))
-  if (!template) return
-  $('#message').value = template.body
-  renderTokenHint()
-  toast(`اتحمّل قالب: ${template.name}`)
-})
 
 function renderTemplates() {
-  $('#tpl-list').innerHTML = state.templates.length
-    ? state.templates
-        .map(
-          (t) => `<div class="tpl-item">
-            <div class="tpl-head">
-              <span class="tpl-name">${escapeHtml(t.name)}</span>
-              <span class="group-actions">
-                <button class="btn btn-quiet" data-use="${t.id}">استخدام</button>
-                <button class="btn btn-quiet" data-edit="${t.id}">تعديل</button>
-                <button class="btn btn-quiet" data-deltpl="${t.id}">حذف</button>
-              </span>
-            </div>
-            <div class="tpl-body">${escapeHtml(t.body)}</div>
-          </div>`,
-        )
-        .join('')
-    : '<div class="empty">مفيش قوالب بعد.</div>'
+  if ($('#tpl-editor-title')) {
+    $('#tpl-editor-title').textContent = state.editingTemplate ? 'تعديل قالب' : 'قالب جديد'
+    $('#tpl-cancel').hidden = !state.editingTemplate
+  }
+  const el = $('#tpl-list')
+  if (!el) return
+  if (!state.templates.length) {
+    el.innerHTML = '<div class="card"><div class="empty">مفيش قوالب بعد.</div></div>'
+    return
+  }
+  el.innerHTML = state.templates
+    .map(
+      (t) => `<div class="card" style="margin-bottom:8px;padding:12px 14px">
+        <div class="card-head" style="margin:0 0 6px">
+          <div class="item-title">${esc(t.name)}</div>
+          <div class="item-actions">
+            <button data-act="use-tpl" data-id="${t.id}">استخدام</button>
+            <button data-act="edit-tpl" data-id="${t.id}">تعديل</button>
+            <button class="danger" data-act="delete-tpl" data-id="${t.id}">حذف</button>
+          </div>
+        </div>
+        <div class="hint" style="white-space:pre-wrap">${esc(t.body)}</div>
+      </div>`,
+    )
+    .join('')
 }
 
-$('#btn-save-tpl').addEventListener('click', async () => {
-  const name = $('#tpl-name').value.trim()
-  const body = $('#tpl-body').value
-  if (!body.trim()) return toast('اكتب نص القالب.', 'err')
-  try {
-    if (state.editingTemplate) {
-      await api(`/api/templates/${state.editingTemplate}`, { method: 'PATCH', body: { name, body } })
-      state.editingTemplate = null
-    } else {
-      await api('/api/templates', { method: 'POST', body: { name, body } })
-    }
-    $('#tpl-name').value = ''
-    $('#tpl-body').value = ''
-    await loadTemplates()
-    toast('اتحفظ القالب.', 'ok')
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-$('#tpl-list').addEventListener('click', async (event) => {
-  const use = event.target.closest('[data-use]')
-  const edit = event.target.closest('[data-edit]')
-  const del = event.target.closest('[data-deltpl]')
-  try {
-    if (use) {
-      const t = state.templates.find((x) => x.id === Number(use.dataset.use))
-      $('#message').value = t.body
-      switchView('send')
-      renderTokenHint()
-    }
-    if (edit) {
-      const t = state.templates.find((x) => x.id === Number(edit.dataset.edit))
-      state.editingTemplate = t.id
-      $('#tpl-name').value = t.name
-      $('#tpl-body').value = t.body
-    }
-    if (del) {
-      await api(`/api/templates/${del.dataset.deltpl}`, { method: 'DELETE' })
-      await loadTemplates()
-    }
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-/* ------------------------------------------------------------------- send */
+/* -------------------------------------------------------------------- send */
 
 function targetBody() {
   return {
@@ -779,84 +704,17 @@ function sendOptions() {
   }
 }
 
-$('#target-seg').addEventListener('click', (event) => {
-  const button = event.target.closest('button')
-  if (!button) return
-  state.target = button.dataset.target
-  $$('#target-seg button').forEach((b) => b.classList.toggle('is-active', b === button))
-  $('#group-row').hidden = state.target !== 'group'
-  $('#picker-row').hidden = state.target !== 'selected'
-  $('#contact-list').hidden = state.target !== 'selected'
+async function loadSendView() {
+  await loadPicker()
+  renderTplChips()
   renderPlan()
-})
-
-$('#group-select').addEventListener('change', (event) => {
-  state.groupId = event.target.value
-  const group = state.groups.find((g) => g.id === Number(state.groupId))
-  $('#group-count').textContent = group ? `${group.count} عضو` : ''
-  renderPlan()
-})
-
-let planTimer = null
-function renderPlan() {
-  clearTimeout(planTimer)
-  planTimer = setTimeout(async () => {
-    try {
-      const data = await api('/api/preview', { method: 'POST', body: { message: $('#message').value, target: targetBody(), ...sendOptions() } })
-      state.preview = data
-      $('#plan-summary').textContent = data.total
-        ? `${data.total} مستلم · ${data.batchCount} دفعة · ${data.batchSize} في الدفعة`
-        : 'مفيش مستلمين مطابقين.'
-    } catch {
-      /* ignore */
-    }
-  }, 250)
 }
-
-const PLAN_INPUTS = ['#batch-size', '#batch-pause', '#delay-min', '#delay-max']
-PLAN_INPUTS.forEach((sel) => {
-  $(sel).addEventListener('input', renderPlan)
-})
-
-$('#message').addEventListener('input', () => {
-  renderTokenHint()
-  renderPlan()
-})
-
-function renderTokenHint() {
-  const tokens = [...$('#message').value.matchAll(/\}\s*([A-Za-z]{1,3}|name|phone|number)\s*\{|\{\s*([A-Za-z]{1,3}|name|phone|number)\s*\}/g)].map((m) =>
-    (m[1] || m[2]).toLowerCase(),
-  )
-  const unique = [...new Set(tokens)]
-  $('#token-hint').textContent = unique.length ? `المتغيرات: ${unique.join(' · ')}` : ''
-}
-
-$('#tokens').addEventListener('click', (event) => {
-  const token = event.target.closest('.token')
-  if (!token) return
-  const area = $('#message')
-  const insert = token.dataset.token
-  const start = area.selectionStart ?? area.value.length
-  area.value = area.value.slice(0, start) + insert + area.value.slice(area.selectionEnd ?? start)
-  area.focus()
-  area.selectionStart = area.selectionEnd = start + insert.length
-  renderTokenHint()
-})
-
-$('#image').addEventListener('change', async (event) => {
-  const file = event.target.files?.[0]
-  if (!file) return
-  state.image = await readFile(file)
-  $('#attach').hidden = false
-  $('#attach').textContent = `صورة مرفقة: ${file.name}`
-})
 
 async function loadPicker() {
   try {
-    const { contacts } = await api('/api/contacts?limit=500&sort=name')
+    const { contacts } = await api('/api/contacts?limit=5000&sort=name')
     state.picker = contacts
     renderPicker()
-    renderPlan()
   } catch (err) {
     toast(err.message, 'err')
   }
@@ -864,106 +722,139 @@ async function loadPicker() {
 
 function renderPicker() {
   const q = ($('#contact-search').value || '').trim().toLowerCase()
-  const list = (state.picker || []).filter((c) => !q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q))
+  const all = state.picker || []
+  const list = all.filter((c) => !q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q))
+  const shown = list.slice(0, 200)
   const el = $('#contact-list')
-  if (!list.length) {
-    el.innerHTML = '<div class="empty">مفيش جهات اتصال.</div>'
-    return
+  el.innerHTML = shown.length
+    ? shown
+        .map(
+          (c) => `<label class="item pick">
+            <input type="checkbox" data-act="toggle-pick" data-id="${c.id}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.dnc ? 'disabled' : ''} />
+            <span class="item-body">
+              <span class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">DNC</span>' : ''}</span>
+              <span class="item-sub">+${esc(c.phone)}</span>
+            </span>
+          </label>`,
+        )
+        .join('')
+    : '<div class="empty">مفيش أرقام.</div>'
+  if (list.length > shown.length) {
+    el.innerHTML += `<div class="empty">وفيه ${num(list.length - shown.length)} كمان. استخدم «تحديد الكل» أو ابحث بالاسم.</div>`
   }
-  el.innerHTML = list
-    .map(
-      (c) => `<label class="contact">
-        <input type="checkbox" data-id="${c.id}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.dnc ? 'disabled' : ''} />
-        <span class="name">${escapeHtml(c.name || '—')}</span>
-        ${c.dnc ? '<span class="pill-tag pill-off">DNC</span>' : ''}
-        <span class="num">+${escapeHtml(c.phone)}</span>
-      </label>`,
-    )
-    .join('')
-  const blocked = (state.picker || []).filter((c) => c.dnc).length
-  $('#dnc-note').textContent = blocked ? `${blocked} جهة اتصال في Do Not Contact ومش هتتبعت لها.` : ''
+  const blocked = all.filter((c) => c.dnc).length
+  $('#dnc-note').textContent = blocked ? `${num(blocked)} رقم في Do Not Contact ومش هيتضمن في أي إرسال.` : ''
+  renderPickerCount()
 }
 
-$('#contact-search').addEventListener('input', renderPicker)
-$('#contact-list').addEventListener('change', (event) => {
-  const box = event.target.closest('input[type="checkbox"]')
-  if (!box) return
-  if (box.checked) state.selected.add(Number(box.dataset.id))
-  else state.selected.delete(Number(box.dataset.id))
-  renderPlan()
-})
-$('#btn-select-none').addEventListener('click', () => {
-  state.selected.clear()
-  renderPicker()
-  renderPlan()
-})
+function renderPickerCount() {
+  const selected = state.selected.size
+  const usable = (state.picker || []).filter((c) => state.selected.has(c.id) && !c.dnc).length
+  const el = $('#picker-count')
+  el.textContent = selected
+    ? `محدد: ${count(usable, 'رقم', 'رقمان', 'أرقام')}${selected !== usable ? ` (منهم ${num(selected - usable)} في DNC)` : ''}`
+    : 'مفيش حد محدد'
+  el.classList.toggle('has', selected > 0)
+}
 
-let reviewData = null
+let planTimer = null
+function renderPlan() {
+  clearTimeout(planTimer)
+  planTimer = setTimeout(async () => {
+    try {
+      const data = await api('/api/preview', {
+        method: 'POST',
+        body: { message: $('#message').value, target: targetBody(), ...sendOptions(), dryRun: false },
+      })
+      state.preview = data
+      state.readiness = data.readiness
+      const r = data.readiness || { counts: {}, blocking: [], warnings: [] }
+      $('#plan-summary').textContent = data.total
+        ? `${num(data.total)} مستلم · ${num(data.batchCount)} دفعة · ${num(data.batchSize)} في الدفعة`
+        : 'مفيش مستلمين مطابقين.'
+      renderReadiness($('#readiness'), data.readiness, false)
+      $('#msg-count').textContent = $('#message').value.trim() ? `${num($('#message').value.trim().length)} حرف` : ''
+    } catch {
+      /* ignore */
+    }
+  }, 260)
+}
+
+function renderReadiness(el, readiness, compact) {
+  if (!el) return
+  if (!readiness) {
+    el.innerHTML = ''
+    return
+  }
+  const blocks = (readiness.blocking || []).map((b) => `<div class="check-line is-block"><span class="check-dot"></span><span>${esc(b.text)}</span></div>`)
+  const warns = (readiness.warnings || []).map((w) => `<div class="check-line is-warn"><span class="check-dot"></span><span>${esc(w.text)}</span></div>`)
+  const ok = []
+  if (readiness.counts?.usable) ok.push(`${num(readiness.counts.usable)} رقم جاهز للإرسال`)
+  if (readiness.daily) ok.push(`اتبعت النهاردة ${num(readiness.daily.sent)} من ${num(readiness.daily.cap)}`)
+  const okLines = compact ? [] : ok.map((t) => `<div class="check-line is-ok"><span class="check-dot"></span><span>${esc(t)}</span></div>`)
+  el.innerHTML = `<div class="checks">${blocks.join('')}${warns.join('')}${okLines.join('')}</div>`
+}
 
 async function openReview({ dryRun = false } = {}) {
   const message = $('#message').value
   if (!message.trim() && !state.image) return toast('اكتب رسالة الأول.', 'err')
+  let data
   try {
-    reviewData = await api('/api/preview', { method: 'POST', body: { message, target: targetBody(), ...sendOptions() } })
+    data = await api('/api/preview', { method: 'POST', body: { message, target: targetBody(), ...sendOptions(), dryRun } })
   } catch (err) {
     return toast(err.message, 'err')
   }
-  if (!reviewData.total) return toast('مفيش مستلمين مطابقين.', 'err')
-
-  openModal(
-    `
-    <div class="modal-head"><h2>تأكيد الإرسال</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <p class="summary">${reviewData.total} مستلم · ${reviewData.batchCount} دفعة · ${reviewData.batchSize} في الدفعة${reviewData.missingFields.length ? ` · متغيرات فاضية: ${reviewData.missingFields.join(', ')}` : ''}</p>
-      <div class="preview">${escapeHtml(reviewData.sample[0]?.text || '(مفيش نص)')}</div>
-      <div class="modal-list">${reviewData.sample
-        .map((s) => `<div class="contact"><span class="name">${escapeHtml(s.name)}</span><span class="num">+${escapeHtml(s.number)}</span></div>`)
-        .join('')}</div>
-      <label class="check"><input type="checkbox" id="confirm-box" /> راجعت المستلمين والنص، وأكد الإرسال.</label>
-      <div class="modal-error" id="send-error"></div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>إلغاء</button>
-      <button class="btn btn-primary" id="confirm-send" disabled>${dryRun ? 'ابدأ التجربة' : 'إرسال'}</button>
-    </div>
-  `,
+  if (!data.total) return toast('مفيش مستلمين مطابقين.', 'err')
+  state.preview = data
+  const r = data.readiness || { blocking: [], warnings: [] }
+  const canSend = dryRun || r.blocking.length === 0
+  openSheet(
+    sheetShell({
+      title: dryRun ? 'تجربة بدون إرسال' : 'تأكيد الإرسال',
+      body: `<p class="summary">${num(data.total)} مستلم · ${num(data.batchCount)} دفعة · ${num(data.batchSize)} في الدفعة</p>
+        ${data.missingFields.length ? `<p class="hint">متغيرات فاضية عند بعض الأرقام: ${esc(data.missingFields.join(', '))}</p>` : ''}
+        <div class="preview">${esc(data.sample[0]?.text || '(مفيش نص)')}</div>
+        <div class="list" style="max-height:180px;overflow:auto;margin-top:10px">${data.sample
+          .slice(0, 12)
+          .map(
+            (s) => `<div class="item"><div class="item-body"><div class="item-title">${esc(s.name)}</div><div class="item-sub">+${esc(s.number)}</div></div></div>`,
+          )
+          .join('')}</div>
+        <div id="review-checks"></div>
+        ${
+          canSend
+            ? `<label class="check" style="margin-top:14px"><input type="checkbox" id="confirm-box" /> راجعت المستلمين والنص</label>`
+            : ''
+        }
+        <div class="form-error" id="send-error"></div>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="confirm-send" ${canSend ? 'disabled' : 'disabled'}>${
+        dryRun ? 'ابدأ التجربة' : 'إرسال'
+      }</button>`,
+    }),
   )
-
-  $('#confirm-box').addEventListener('change', (event) => {
-    $('#confirm-send').disabled = !event.target.checked
-  })
-
-  $('#confirm-send').addEventListener('click', async () => {
-    try {
-      await api('/api/send', {
-        method: 'POST',
-        body: { message, image: state.image, target: targetBody(), ...sendOptions(), dryRun, confirm: !dryRun },
-      })
-      closeModal()
-      $('#progress-card').hidden = false
-      toast(dryRun ? 'التجربة بدأت.' : 'الإرسال بدأ.', 'ok')
-    } catch (err) {
-      $('#send-error').textContent = err.message
-    }
-  })
-}
-
-$('#btn-review').addEventListener('click', () => openReview({ dryRun: false }))
-$('#btn-dry').addEventListener('click', () => openReview({ dryRun: true }))
-
-$('#btn-stop').addEventListener('click', async () => {
-  try {
-    await api('/api/send/stop', { method: 'POST' })
-    toast('هيقف بعد الرسالة الحالية.')
-  } catch (err) {
-    toast(err.message, 'err')
+  renderReadiness($('#review-checks'), data.readiness, true)
+  if (canSend) {
+    $('#confirm-box').addEventListener('change', (event) => {
+      $('#confirm-send').disabled = !event.target.checked
+    })
+    $('#confirm-send').addEventListener('click', async () => {
+      try {
+        await api('/api/send', { method: 'POST', body: { message, image: state.image, target: targetBody(), ...sendOptions(), dryRun, confirm: !dryRun } })
+        closeSheet()
+        $('#progress-card').hidden = false
+        toast(dryRun ? 'التجربة بدأت.' : 'الإرسال بدأ.', 'ok')
+      } catch (err) {
+        $('#send-error').textContent = err.message
+      }
+    })
   }
-})
+}
 
 function renderSendState(run) {
   if (!run) return
-  state.send = run
+  state.run = run
   const card = $('#progress-card')
+  if (!card) return
   if (!run.active && !run.total) {
     card.hidden = true
     return
@@ -975,24 +866,283 @@ function renderSendState(run) {
   $('#progress-label').textContent = run.active
     ? run.waitingUntil
       ? `استراحة قبل الدفعة ${run.batchIndex + 1}`
-      : `الدفعة ${run.batchIndex} من ${run.batchCount} · ${run.current?.name || ''}`
-    : `خلص: ${run.sent} تم، ${run.failed} فشل${run.aborted ? ' · اتوقف' : ''}`
-  $('#progress-counts').textContent = `${run.index}/${run.total}`
-  $('#btn-stop').disabled = !run.active
+      : `الدفعة ${run.batchIndex} من ${run.batchCount}`
+    : `خلص: ${num(run.sent)} تم، ${num(run.failed)} فشل${run.aborted ? ' · اتوقف' : ''}`
+  $('#progress-counts').textContent = `${num(run.index)}/${num(run.total)}`
   if (run.results?.length) {
-    $('#log').innerHTML = run.results
+    $('#run-log').innerHTML = run.results
       .slice()
       .reverse()
-      .slice(0, 120)
-      .map((r) => `<li><span>${escapeHtml(r.name)}</span><span class="${r.ok ? 'ok' : 'fail'}">${r.ok ? (r.dryRun ? 'تجربة' : 'تم') : escapeHtml(r.error || 'فشل')}</span></li>`)
+      .slice(0, 80)
+      .map(
+        (r) => `<li><span>${esc(r.name)}</span><span class="${r.ok ? 'ok' : 'fail'}">${r.ok ? (r.dryRun ? 'تجربة' : 'تم') : esc(r.error || 'فشل')}</span></li>`,
+      )
       .join('')
   }
 }
 
-/* ---------------------------------------------------------------- account */
+/* --------------------------------------------------------------- campaigns */
+
+const CAMPAIGN_STATUS = {
+  draft: ['مسودة', ''],
+  scheduled: ['مجدولة', 'pill-warn'],
+  running: ['شغالة', 'pill-ok'],
+  paused: ['متوقفة', 'pill-warn'],
+  completed: ['مكتملة', 'pill-ok'],
+  cancelled: ['ملغاة', 'pill-off'],
+}
+
+async function loadCampaigns() {
+  try {
+    const [{ campaigns }, daily] = await Promise.all([api('/api/campaigns'), api('/api/settings')])
+    state.campaigns = campaigns
+    renderCampaigns()
+    fillCampaignFilter(campaigns)
+    const d = daily.daily || { sent: 0, cap: 200 }
+    const pct = d.cap ? Math.min(100, Math.round((d.sent / d.cap) * 100)) : 0
+    $('#campaign-readiness').innerHTML = `
+      <div class="card-head"><h2>الاستعداد للإرسال</h2><span class="hint">${state.status.status === 'open' ? 'واتساب متصل' : 'واتساب مش متصل'}</span></div>
+      <div class="bar${pct > 85 ? ' is-high' : ''}"><i style="width:${pct}%"></i></div>
+      <p class="hint" style="margin-top:8px">${num(d.sent)} من ${num(d.cap)} رسالة النهاردة. الحملة بتوقف لوحدها عند الحد.</p>`
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderCampaigns() {
+  const el = $('#campaign-list')
+  if (!state.campaigns?.length) {
+    el.innerHTML = '<div class="card"><div class="empty">مفيش حملات. اكتب رسالة من شاشة الإرسال واحفظها كحملة.</div></div>'
+    return
+  }
+  el.innerHTML = state.campaigns
+    .map((c) => {
+      const [label, cls] = CAMPAIGN_STATUS[c.status] || [c.status, '']
+      const pct = c.total ? Math.round((c.sent / c.total) * 100) : 0
+      return `<div class="card" style="margin-bottom:8px;padding:12px 14px">
+        <div class="card-head" style="margin:0 0 6px">
+          <div>
+            <div class="item-title">${esc(c.name)} <span class="pill ${cls}">${label}</span></div>
+            <div class="item-sub ar">${num(c.total)} مستلم · ${num(c.sent)} تم · ${num(c.failed)} فشل${c.scheduled_at ? ` · ${fmtTime(c.scheduled_at)}` : ''}</div>
+          </div>
+          <div class="item-actions">
+            ${['draft', 'scheduled', 'paused'].includes(c.status) ? `<button data-act="campaign-start" data-id="${c.id}">تشغيل</button>` : ''}
+            ${c.status === 'running' ? `<button data-act="campaign-pause" data-id="${c.id}">إيقاف مؤقت</button>` : ''}
+            ${['running', 'paused', 'scheduled'].includes(c.status) ? `<button data-act="campaign-stop" data-id="${c.id}">إيقاف</button>` : ''}
+            ${c.failed ? `<button data-act="campaign-retry" data-id="${c.id}">إعادة الفاشل</button>` : ''}
+            <button data-act="campaign-open" data-id="${c.id}">التفاصيل</button>
+            <button class="danger" data-act="campaign-delete" data-id="${c.id}">حذف</button>
+          </div>
+        </div>
+        <div class="progress"><div class="progress-fill" style="width:${pct}%"></div></div>
+        ${c.last_error ? `<p class="hint" style="margin-top:6px">${esc(c.last_error)}</p>` : ''}
+      </div>`
+    })
+    .join('')
+}
+
+async function openCampaign(id) {
+  try {
+    const { campaign, recipients } = await api(`/api/campaigns/${id}`)
+    const [label] = CAMPAIGN_STATUS[campaign.status] || [campaign.status]
+    const pre = await api(`/api/campaigns/${id}/preflight`).catch(() => null)
+    openSheet(
+      sheetShell({
+        title: `${campaign.name} · ${label}`,
+        body: `<p class="summary">${num(campaign.counts.total)} مستلم · ${num(campaign.counts.sent || 0)} تم · ${num(campaign.counts.failed || 0)} فشل · ${num(
+          campaign.counts.pending || 0,
+        )} متبقي</p>
+          ${pre ? '<div id="camp-checks"></div>' : ''}
+          <div class="list" style="max-height:46vh;overflow:auto;margin-top:10px">${recipients
+            .map((r) => {
+              const [st, cls] = LOG_STATUS[r.status] || [r.status, '']
+              return `<div class="item"><div class="item-body">
+                <div class="item-title">${esc(r.name || '—')} <span class="pill ${cls}">${esc(st)}</span></div>
+                <div class="item-sub">+${esc(r.phone)}${r.error ? ` · ${esc(r.error)}` : ''}</div>
+              </div><div class="item-end"><span class="hint">${r.sent_at ? fmtTime(r.sent_at) : ''}</span></div></div>`
+            })
+            .join('')}</div>`,
+        foot: `<button class="btn btn-ghost" data-close>إغلاق</button>`,
+      }),
+    )
+    if (pre) renderReadiness($('#camp-checks'), pre.readiness, true)
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function saveCampaignSheet() {
+  const message = $('#message').value
+  if (!message.trim()) return toast('اكتب رسالة الأول.', 'err')
+  const total = state.preview?.total || 0
+  openSheet(
+    sheetShell({
+      title: 'حفظ كحملة',
+      body: `<div class="form-grid">
+          <label>اسم الحملة<input id="cmp-name" class="field" placeholder="مثال: عرض ديسمبر" /></label>
+          <label>موعد التشغيل (اختياري)<input id="cmp-when" class="field" type="datetime-local" /></label>
+        </div>
+        <p class="summary">${num(total)} مستلم</p>
+        <p class="hint">لو سبت الموعد فاضي بتتحفظ كمسودة وتشغلها بنفسك.</p>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="cmp-save">حفظ</button>`,
+    }),
+  )
+  $('#cmp-save').addEventListener('click', async () => {
+    const when = $('#cmp-when').value
+    try {
+      await api('/api/campaigns', {
+        method: 'POST',
+        body: {
+          name: $('#cmp-name').value,
+          message,
+          target: targetBody(),
+          ...sendOptions(),
+          scheduledAt: when ? new Date(when).toISOString() : null,
+          saveDraft: true,
+        },
+      })
+      closeSheet()
+      toast(when ? 'اتجدولت الحملة.' : 'اتحفظت كمسودة.', 'ok')
+      switchView('campaigns')
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+  })
+}
+
+/* --------------------------------------------------------------------- log */
+
+const LOG_STATUS = {
+  pending: ['في الانتظار', ''],
+  processing: ['جاري الإرسال', 'pill-warn'],
+  sent: ['اتبعتت', 'pill-ok'],
+  delivered: ['اتسلمت', 'pill-ok'],
+  failed: ['فشلت', 'pill-off'],
+  skipped: ['اتخطت', 'pill-warn'],
+  cancelled: ['اتلغت', 'pill-off'],
+}
+const logStatusLabel = (status) => (LOG_STATUS[status] || [status, ''])[0]
+
+function fillCampaignFilter(campaigns) {
+  const select = $('#log-campaign')
+  if (!select) return
+  const current = select.value
+  select.innerHTML = `<option value="">كل الحملات</option>${campaigns
+    .map((c) => `<option value="${c.id}">${esc(c.name)}</option>`)
+    .join('')}`
+  if (current) select.value = current
+}
+
+async function loadLog() {
+  if ($('#log-campaign') && $('#log-campaign').options.length <= 1) {
+    try {
+      const { campaigns } = await api('/api/campaigns')
+      fillCampaignFilter(campaigns)
+    } catch {
+      /* the filter stays empty */
+    }
+  }
+  const params = new URLSearchParams({
+    q: $('#log-search').value.trim(),
+    status: $('#log-status').value,
+    page: state.logPage || 1,
+    limit: 50,
+  })
+  if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
+  if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
+  if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+
+  try {
+    const data = await api(`/api/log?${params}`)
+    state.log = data
+    renderLog()
+    const s = data.summary || {}
+    $('#log-stats').innerHTML = [
+      ['اتبعت النهاردة', num(s.todaySent), ''],
+      ['فشل النهاردة', num(s.todayFailed), ''],
+      ['في الانتظار', num(s.pending), ''],
+    ]
+      .map(([label, value, sub]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`)
+      .join('')
+    const from = data.total ? (data.page - 1) * data.limit + 1 : 0
+    const to = Math.min(data.page * data.limit, data.total)
+    $('#log-info').textContent = `${num(from)}–${num(to)} من ${num(data.total)}`
+    $('#log-prev').disabled = data.page <= 1
+    $('#log-next').disabled = to >= data.total
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderLog() {
+  const rows = state.log?.rows || []
+  const el = $('#log-table')
+  if (!rows.length) {
+    el.innerHTML = '<div class="empty">مفيش عمليات مطابقة.</div>'
+    return
+  }
+  el.innerHTML = `<div class="list">${rows
+    .map((r) => {
+      const [label, cls] = LOG_STATUS[r.status] || [r.status, '']
+      return `<div class="item" data-act="log-detail" data-id="${r.id}">
+        <div class="item-body">
+          <div class="item-title">${esc(r.name || '—')} <span class="pill ${cls}">${esc(label)}</span></div>
+          <div class="item-sub">+${esc(r.phone)}${r.campaign_name ? ` · ${esc(r.campaign_name)}` : ''}</div>
+          ${r.error ? `<div class="item-sub ar">${esc(r.error)}</div>` : ''}
+        </div>
+        <div class="item-end"><span class="hint">${fmtTime(r.sent_at || r.updated_at)}</span></div>
+      </div>`
+    })
+    .join('')}</div>`
+}
+
+function logDetailSheet(id) {
+  const row = (state.log?.rows || []).find((r) => r.id === Number(id))
+  if (!row) return
+  const [label, cls] = LOG_STATUS[row.status] || [row.status, '']
+  openSheet(
+    sheetShell({
+      title: 'تفاصيل العملية',
+      body: `<div class="list">
+        <div class="item"><div class="item-body"><div class="item-sub ar">المستلم</div><div class="item-title">${esc(row.name || '—')}</div></div></div>
+        <div class="item"><div class="item-body"><div class="item-sub ar">الرقم</div><div class="item-title" dir="ltr">+${esc(row.phone)}</div></div></div>
+        <div class="item"><div class="item-body"><div class="item-sub ar">الحالة</div><div class="item-title"><span class="pill ${cls}">${esc(label)}</span></div></div></div>
+        <div class="item"><div class="item-body"><div class="item-sub ar">الحملة</div><div class="item-title">${esc(row.campaign_name || 'إرسال مباشر')}</div></div></div>
+        <div class="item"><div class="item-body"><div class="item-sub ar">المحاولات</div><div class="item-title">${num(row.attempts)}</div></div></div>
+        <div class="item"><div class="item-body"><div class="item-sub ar">آخر تحديث</div><div class="item-title">${fmtTime(row.updated_at)}</div></div></div>
+        ${row.error ? `<div class="item"><div class="item-body"><div class="item-sub ar">السبب</div><div class="item-title">${esc(row.error)}</div></div></div>` : ''}
+      </div>
+      ${row.rendered ? `<div class="preview">${esc(row.rendered)}</div>` : ''}
+      <p class="hint" style="margin-top:10px;direction:ltr;text-align:start">${esc(row.op_id || '')}</p>`,
+      foot: `<button class="btn btn-ghost" data-close>إغلاق</button>`,
+    }),
+  )
+}
+
+/* ----------------------------------------------------------------- account */
+
+async function loadAccountView() {
+  const active = (state.accounts || []).find((a) => a.id === state.active)
+  const s = state.status || {}
+  const [label] = STATUS_TEXT[s.status] || STATUS_TEXT.idle
+  $('#account-card').innerHTML = active
+    ? `<div class="card-head"><h2>${esc(active.label)}</h2><span class="pill ${s.status === 'open' ? 'pill-ok' : 'pill-warn'}">${esc(label)}</span></div>
+      <div class="item-sub">${active.number ? `+${esc(active.number)}` : 'الرقم لسه مش معروف'}</div>
+      <p class="hint" style="margin-top:6px">${active.session ? 'جلسة محفوظة على الجهاز.' : 'مفيش جلسة، امسح الكود تحت.'}</p>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" data-act="rename-account" data-id="${active.id}">تغيير الاسم</button>
+        <button class="btn btn-ghost btn-sm" data-act="accounts">تبديل الحساب</button>
+        <button class="btn btn-ghost btn-sm" data-act="logout-device">خروج من الجهاز</button>
+        <button class="btn btn-ghost btn-sm" data-act="close-account">قفل الحساب</button>
+      </div>`
+    : '<div class="empty">مفيش حساب مفتوح.</div>'
+  $('#account-sub').textContent = active?.number ? `الرقم +${active.number}` : 'الربط والبروفايل والنسخ الاحتياطي.'
+  renderStatus()
+  if (s.status === 'open') loadProfile()
+  loadAbout()
+}
 
 async function loadProfile() {
-  if (state.status.status !== 'open') return
   try {
     const profile = await api('/api/profile')
     $('#profile-name').value = profile.name || ''
@@ -1010,182 +1160,46 @@ async function loadProfile() {
   }
 }
 
-$('#btn-connect').addEventListener('click', async () => {
+async function loadAbout() {
   try {
-    await api('/api/connect', { method: 'POST' })
-    refreshState()
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-$('#btn-pair').addEventListener('click', async () => {
-  try {
-    const { code } = await api('/api/pairing-code', { method: 'POST', body: { phone: $('#pair-phone').value } })
-    $('#pair-code').textContent = code
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-$('#btn-logout').addEventListener('click', async () => {
-  openModal(`
-    <div class="modal-head"><h2>خروج من الجهاز</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body"><p>هتفصل الجهاز وتمسح الجلسة. هتحتاج تمسح الـ QR تاني.</p></div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-danger" id="do-logout">خروج</button></div>
-  `)
-  $('#do-logout').addEventListener('click', async () => {
-    try {
-      await api('/api/logout', { method: 'POST' })
-      closeModal()
-      refreshState()
-    } catch (err) {
-      toast(err.message, 'err')
-    }
-  })
-})
-
-$('#photo').addEventListener('change', async (event) => {
-  const file = event.target.files?.[0]
-  if (!file) return
-  const image = await readFile(file)
-  openModal(`
-    <div class="modal-head"><h2>معاينة صورة البروفايل</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body"><img src="${image}" alt="" style="width:160px;height:160px;border-radius:50%;object-fit:cover;display:block;margin:0 auto;border:1px solid var(--line)" /></div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-photo">حفظ الصورة</button></div>
-  `)
-  $('#do-photo').addEventListener('click', async () => {
-    try {
-      await api('/api/profile/photo', { method: 'POST', body: { image } })
-      closeModal()
-      await loadProfile()
-      $('#profile-status').textContent = 'اتغيرت الصورة.'
-      toast('اتغيرت الصورة.', 'ok')
-    } catch (err) {
-      closeModal()
-      $('#profile-status').textContent = `فشل تغيير الصورة: ${err.message}`
-    }
-  })
-})
-
-$('#btn-remove-photo').addEventListener('click', async () => {
-  try {
-    await api('/api/profile/photo', { method: 'DELETE' })
-    await loadProfile()
-    toast('اتشالت الصورة.', 'ok')
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-function previewProfile(field) {
-  const name = $('#profile-name').value
-  const about = $('#profile-about').value
-  openModal(`
-    <div class="modal-head"><h2>معاينة</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <div class="preview">${escapeHtml(field === 'name' ? name || '(فاضي)' : about || '(فاضي)')}</div>
-      <p class="hint">${field === 'name' ? 'الاسم بيظهر لجهات اتصالك.' : 'النبذة بتظهر تحت اسمك.'}</p>
-    </div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="apply-profile">حفظ</button></div>
-  `)
-  $('#apply-profile').addEventListener('click', async () => {
-    try {
-      if (field === 'name') await api('/api/profile/name', { method: 'POST', body: { name } })
-      else await api('/api/profile/about', { method: 'POST', body: { about } })
-      closeModal()
-      $('#profile-status').textContent = field === 'name' ? 'اتغير الاسم.' : 'اتغيرت النبذة.'
-      refreshState()
-    } catch (err) {
-      $('#profile-status').textContent = `فشل: ${err.message}`
-    }
-  })
-}
-
-$('#btn-preview-name').addEventListener('click', () => previewProfile('name'))
-$('#btn-preview-about').addEventListener('click', () => previewProfile('about'))
-
-let statusImage = null
-
-$('#status-image').addEventListener('change', async (event) => {
-  const file = event.target.files?.[0]
-  if (!file) {
-    statusImage = null
-    $('#status-image-name').textContent = ''
-    return
-  }
-  statusImage = await readFile(file)
-  $('#status-image-name').textContent = file.name
-})
-
-$('#btn-preview-status').addEventListener('click', () => {
-  const text = $('#status-body').value
-  if (!text.trim() && !statusImage) return toast('اكتب نص أو اختار صورة.', 'err')
-  openModal(`
-    <div class="modal-head"><h2>معاينة الستوري</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      ${statusImage ? `<img src="${statusImage}" alt="" style="width:100%;border-radius:10px;border:1px solid var(--line)" />` : ''}
-      ${text.trim() ? `<div class="preview">${escapeHtml(text)}</div>` : ''}
-      <p class="hint">الجمهور مش بيختار لكل ستوري: واتساب بيستخدم إعداد الخصوصية على مستوى الحساب (جهات الاتصال / جهات الاتصال ما عدا… / المخصصين). الأداة بتنشر على الإعداد الموجود في حسابك.</p>
-    </div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-status">نشر</button></div>
-  `)
-  $('#do-status').addEventListener('click', async () => {
-    $('#do-status').disabled = true
-    try {
-      await api('/api/status', { method: 'POST', body: { text, image: statusImage } })
-      closeModal()
-      $('#status-result').textContent = 'تم النشر.'
-      $('#status-result').className = 'hint'
-      $('#status-body').value = ''
-      statusImage = null
-      $('#status-image-name').textContent = ''
-    } catch (err) {
-      $('#status-result').textContent = `فشل النشر: ${err.message}`
-      closeModal()
-    }
-  })
-})
-
-/* ------------------------------------------------------------------- SSE */
-
-function connectEvents() {
-  const source = new EventSource('/api/events')
-  source.onerror = () => clientLog('EVENTSOURCE FAILED /api/events (readyState ' + source.readyState + ')')
-  source.onmessage = (event) => {
-    let payload
-    try {
-      payload = JSON.parse(event.data)
-    } catch {
-      return
-    }
-    if (payload.type === 'status') {
-      state.status = { ...state.status, ...payload.data }
-      renderStatus()
-      if (payload.data.status === 'open' && state.view === 'account') loadProfile()
-    }
-    if (payload.type === 'send') renderSendState(payload.data)
-    if (payload.type === 'contacts' && state.view === 'contacts') loadContacts()
-  }
-  source.onerror = () => {
-    source.close()
-    setTimeout(connectEvents, 3000)
+    const about = await api('/api/about')
+    const html = `<div class="card-head"><h2>البرنامج</h2><span class="hint">${esc(about.version)}</span></div>
+      <div class="credit-name">${esc(about.credits.name)}</div>
+      <div>${esc(about.credits.nameAr)}</div>
+      <div class="credit-line">${esc(about.credits.phone)}</div>
+      <p class="hint" style="margin-top:8px">${esc(about.engine)} · Node ${esc(about.node)}</p>`
+    if ($('#about-card')) $('#about-card').innerHTML = html
+    if ($('#more-about')) $('#more-about').innerHTML = html
+    if ($('#version-line')) $('#version-line').textContent = `${about.version}`
+    if ($('#credit-line')) $('#credit-line').textContent = about.credits.name
+  } catch {
+    /* ignore */
   }
 }
 
-/* ------------------------------------------------------------------ boot */
+/* -------------------------------------------------------------------- more */
 
-async function boot() {
-  await refreshState()
-  await Promise.all([loadLookups(), loadTemplates(), loadPicker(), loadDashboard()])
-  connectEvents()
-  renderPlan()
-  renderTokenHint()
+function renderMore() {
+  const active = (state.accounts || []).find((a) => a.id === state.active)
+  $('#more-sub').textContent = active?.number ? `+${active.number}` : '—'
+  const rows = [
+    ['account', 'الحساب', active?.label || 'مفيش حساب'],
+    ['campaigns', 'الحملات', `${num(state.campaigns?.length || 0)} حملة`],
+    ['templates', 'القوالب', `${num(state.templates.length)} قالب`],
+    ['groups', 'المجموعات', `${num(state.groups.length)} مجموعة`],
+  ]
+  $('#more-list').innerHTML = rows
+    .map(
+      ([view, title, sub]) => `<div class="item" data-act="nav" data-view="${view}">
+        <div class="item-body"><div class="item-title">${title}</div><div class="item-sub ar">${esc(sub)}</div></div>
+        <span class="chevron">‹</span>
+      </div>`,
+    )
+    .join('')
+  loadAbout()
 }
 
-boot()
-
-/* ---------------------------------------------------------------- import */
+/* ------------------------------------------------------------------ import */
 
 function downloadCsv(filename, rows) {
   const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n')
@@ -1200,43 +1214,36 @@ function downloadCsv(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function openImportModal() {
-  openModal(
-    `
-    <div class="modal-head"><h2>استيراد من إكسل</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <div id="imp-step1">
-        <label class="drop" id="imp-drop">
-          <input type="file" id="imp-file" accept=".xlsx,.csv" hidden />
-          <span id="imp-label">اختار ملف .xlsx أو .csv أو اسحبه هنا</span>
-        </label>
-      </div>
-      <div id="imp-step2" hidden>
-        <div class="grid-3">
-          <label>عمود الأسماء<select id="imp-name-col" class="field"></select></label>
-          <label>عمود الأرقام<select id="imp-phone-col" class="field"></select></label>
-          <label>حطهم في مجموعة<input id="imp-group" class="field" placeholder="اختياري" /></label>
+function openImportSheet() {
+  openSheet(
+    sheetShell({
+      title: 'استيراد من إكسل',
+      body: `<div id="imp-step1">
+          <label class="drop file-btn" style="display:flex;align-items:center;justify-content:center;height:92px;border:1px dashed var(--line-strong);border-radius:10px;color:var(--muted)">
+            <input type="file" id="imp-file" accept=".xlsx,.csv" hidden />
+            <span id="imp-label">اختار ملف .xlsx أو .csv</span>
+          </label>
         </div>
-        <div class="row">
-          <label class="check"><input type="checkbox" id="imp-vip" /> مجموعة VIP</label>
-          <label class="check"><input type="checkbox" id="imp-update" /> حدّث بيانات الموجودين</label>
+        <div id="imp-step2" hidden>
+          <div class="form-grid">
+            <label>عمود الأسماء<select id="imp-name-col" class="field"></select></label>
+            <label>عمود الأرقام<select id="imp-phone-col" class="field"></select></label>
+            <label>ضيفهم في مجموعة<input id="imp-group" class="field" placeholder="اختياري" /></label>
+          </div>
+          <div class="row">
+            <label class="check"><input type="checkbox" id="imp-vip" /> مجموعة VIP</label>
+            <label class="check"><input type="checkbox" id="imp-update" /> حدّث الموجودين</label>
+          </div>
+          <div class="list" id="imp-table" style="margin-top:10px;max-height:220px;overflow:auto"></div>
+          <p class="hint" id="imp-info"></p>
         </div>
-        <div class="table-wrap"><table class="table" id="imp-table"></table></div>
-        <p class="hint" id="imp-info"></p>
-      </div>
-      <div id="imp-step3" hidden>
-        <div class="stats" id="imp-report"></div>
-        <div class="table-wrap" id="imp-skipped-wrap" hidden><table class="table" id="imp-skipped"></table></div>
-      </div>
-      <div class="modal-error" id="imp-error"></div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>إغلاق</button>
-      <button class="btn btn-quiet" id="imp-download" hidden>تحميل التقرير</button>
-      <button class="btn btn-primary" id="imp-run" hidden>استيراد</button>
-    </div>
-  `,
-    { wide: true },
+        <div id="imp-step3" hidden>
+          <div class="stats" id="imp-report"></div>
+          <div class="list" id="imp-skipped" style="max-height:180px;overflow:auto"></div>
+        </div>
+        <div class="form-error" id="imp-error"></div>`,
+      foot: `<button class="btn btn-ghost" data-close>إغلاق</button><button class="btn btn-quiet" id="imp-download" hidden>تقرير</button><button class="btn btn-primary" id="imp-run" hidden>استيراد</button>`,
+    }),
   )
 
   let file = null
@@ -1255,30 +1262,28 @@ function openImportModal() {
       return
     }
     const options = preview.columns
-      .map((c) => `<option value="${c.letter}">${c.letter} — ${escapeHtml(c.header || '')}${c.sample.length ? ` (${escapeHtml(c.sample[0])})` : ''}</option>`)
+      .map((c) => `<option value="${c.letter}">${c.letter} — ${esc(c.header || '')}${c.sample.length ? ` (${esc(c.sample[0])})` : ''}</option>`)
       .join('')
     $('#imp-name-col').innerHTML = options
     $('#imp-phone-col').innerHTML = options
     if (preview.guess.nameColumn) $('#imp-name-col').value = preview.guess.nameColumn
     if (preview.guess.phoneColumn) $('#imp-phone-col').value = preview.guess.phoneColumn
     const letters = preview.columns.map((c) => c.letter)
-    $('#imp-table').innerHTML = `<thead><tr>${letters.map((l) => `<th>${l}</th>`).join('')}</tr></thead><tbody>${preview.sample
-      .map((row) => `<tr>${letters.map((l) => `<td>${escapeHtml(row[l] || '')}</td>`).join('')}</tr>`)
-      .join('')}</tbody>`
-    $('#imp-info').textContent = `${preview.rowCount} صف · ${preview.sheet || ''}`
+    $('#imp-table').innerHTML = preview.sample
+      .map(
+        (row) =>
+          `<div class="item"><div class="item-body">${letters
+            .map((l) => `<div class="item-sub ar">${esc(l)}: ${esc(row[l] || '')}</div>`)
+            .join('')}</div></div>`,
+      )
+      .join('')
+    $('#imp-info').textContent = `${num(preview.rowCount)} صف · ${preview.sheet || ''}`
     $('#imp-step2').hidden = false
     $('#imp-run').hidden = false
   }
 
   $('#imp-file').addEventListener('change', (event) => {
     const chosen = event.target.files?.[0]
-    if (chosen) readAndPreview(chosen)
-  })
-  const drop = $('#imp-drop')
-  drop.addEventListener('dragover', (event) => event.preventDefault())
-  drop.addEventListener('drop', (event) => {
-    event.preventDefault()
-    const chosen = event.dataTransfer?.files?.[0]
     if (chosen) readAndPreview(chosen)
   })
 
@@ -1306,19 +1311,15 @@ function openImportModal() {
       $('#imp-download').hidden = false
       $('#imp-report').innerHTML = [
         ['إجمالي الصفوف', report.total],
-        ['أرقام صحيحة', report.added + report.duplicates + report.updated],
         ['جديدة', report.added],
         ['مكررة', report.duplicates],
         ['غير صالحة', report.invalid],
       ]
-        .map(([label, value]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div></div>`)
+        .map(([label, value]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${num(value)}</div></div>`)
         .join('')
-      if (report.skippedCount) {
-        $('#imp-skipped-wrap').hidden = false
-        $('#imp-skipped').innerHTML = `<thead><tr><th>القيمة</th><th>السبب</th></tr></thead><tbody>${report.skipped
-          .map((s) => `<tr><td>${escapeHtml(s.value)}</td><td class="muted-cell">${escapeHtml(s.reason)}</td></tr>`)
-          .join('')}</tbody>`
-      }
+      $('#imp-skipped').innerHTML = (report.skipped || [])
+        .map((s) => `<div class="item"><div class="item-body"><div class="item-title">${esc(s.value)}</div><div class="item-sub ar">${esc(s.reason)}</div></div></div>`)
+        .join('')
       await Promise.all([loadContacts(), loadLookups(), loadPicker()])
     } catch (err) {
       $('#imp-error').textContent = err.message
@@ -1329,319 +1330,462 @@ function openImportModal() {
   $('#imp-download').addEventListener('click', () => {
     if (!report) return
     downloadCsv(`import-report-${Date.now()}.csv`, [
-      ['إجمالي الصفوف', 'أرقام صحيحة', 'جديدة', 'مكررة', 'غير صالحة', 'تم تحديثها'],
-      [report.total, report.added + report.duplicates + report.updated, report.added, report.duplicates, report.invalid, report.updated],
+      ['إجمالي الصفوف', 'جديدة', 'مكررة', 'غير صالحة'],
+      [report.total, report.added, report.duplicates, report.invalid],
       [],
       ['قيمة مرفوضة', 'السبب'],
-      ...report.skipped.map((s) => [s.value, s.reason]),
+      ...(report.skipped || []).map((s) => [s.value, s.reason]),
     ])
   })
 }
 
-$('#btn-import-open').addEventListener('click', openImportModal)
+/* -------------------------------------------------------------- lookups */
 
-/* ------------------------------------------------------- group bulk ops */
-
-async function openGroupTagModal(group) {
-  openModal(`
-    <div class="modal-head"><h2>وسم كل أعضاء ${escapeHtml(group.name)}</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body"><input id="gt-tag" class="field" placeholder="اسم الوسم" /></div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="gt-save">إضافة الوسم</button></div>
-  `)
-  $('#gt-save').addEventListener('click', async () => {
-    try {
-      const { tagged } = await api(`/api/groups/${group.id}/tag`, { method: 'POST', body: { tag: $('#gt-tag').value } })
-      closeModal()
-      toast(`اتضاف الوسم لـ ${tagged} جهة اتصال.`, 'ok')
-      loadContacts()
-    } catch (err) {
-      toast(err.message, 'err')
-    }
-  })
-}
-
-async function openGroupMoveModal(group) {
-  const data = await api(`/api/groups/${group.id}`)
-  const others = state.groups.filter((g) => g.id !== group.id)
-  if (!others.length) return toast('محتاج مجموعة تانية تنقل لها.', 'err')
-  const members = await api('/api/contacts?limit=500&group=' + group.id)
-  openModal(
-    `
-    <div class="modal-head"><h2>نقل أعضاء من ${escapeHtml(group.name)}</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <label>المجموعة الهدف<select id="gm-target" class="field">${others.map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join('')}</select></label>
-      <div class="contact-list tall" id="gm-list">${members.contacts
-        .map(
-          (c) => `<label class="contact"><input type="checkbox" data-id="${c.id}" /><span class="name">${escapeHtml(c.name || '—')}</span><span class="num">+${escapeHtml(c.phone)}</span></label>`,
-        )
-        .join('')}</div>
-    </div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="gm-go">نقل</button></div>
-  `,
-    { wide: true },
-  )
-  const chosen = new Set()
-  $('#gm-list').addEventListener('change', (event) => {
-    const box = event.target.closest('input[type="checkbox"]')
-    if (!box) return
-    if (box.checked) chosen.add(Number(box.dataset.id))
-    else chosen.delete(Number(box.dataset.id))
-  })
-  $('#gm-go').addEventListener('click', async () => {
-    try {
-      await api(`/api/groups/${group.id}/move`, { method: 'POST', body: { toGroupId: Number($('#gm-target').value), contactIds: [...chosen] } })
-      closeModal()
-      toast('اتنقلوا.', 'ok')
-      loadGroupsView()
-    } catch (err) {
-      toast(err.message, 'err')
-    }
-  })
-  void data
-}
-
-/* -------------------------------------------------------------- campaigns */
-
-const CAMPAIGN_STATUS = {
-  draft: ['مسودة', ''],
-  scheduled: ['مجدولة', 'pill-warn'],
-  running: ['شغالة', 'pill-ok'],
-  paused: ['متوقفة', 'pill-warn'],
-  completed: ['مكتملة', 'pill-ok'],
-  cancelled: ['ملغاة', 'pill-off'],
-}
-
-function fillCampaignFilter(campaigns) {
-  const select = $('#log-campaign')
-  if (!select) return
-  const current = select.value
-  select.innerHTML = `<option value="">كل الحملات</option>${campaigns
-    .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
-    .join('')}`
-  if (current) select.value = current
-}
-
-async function loadCampaigns() {
+async function loadLookups() {
+  if (!state.active) return
   try {
-    const { campaigns } = await api('/api/campaigns')
-    state.campaigns = campaigns
-    renderCampaigns()
-    fillCampaignFilter(campaigns)
-  } catch (err) {
-    toast(err.message, 'err')
+    const [groups, tags] = await Promise.all([api('/api/groups'), api('/api/tags')])
+    state.groups = groups.groups
+    state.tags = tags.tags
+    renderGroupSelects()
+    if ($('#c-tag')) {
+      const current = $('#c-tag').value
+      $('#c-tag').innerHTML = `<option value="">كل الوسوم</option>${state.tags
+        .map((t) => `<option value="${t.id}">${esc(t.name)}</option>`)
+        .join('')}`
+      if (current) $('#c-tag').value = current
+    }
+  } catch {
+    /* ignore */
   }
 }
 
-function renderCampaigns() {
-  const el = $('#campaign-list')
-  if (!state.campaigns?.length) {
-    el.innerHTML = '<div class="empty">مفيش حملات بعد. اكتب رسالة من شاشة الإرسال واحفظها كحملة.</div>'
-    return
-  }
-  el.innerHTML = state.campaigns
-    .map((c) => {
-      const [label, cls] = CAMPAIGN_STATUS[c.status] || [c.status, '']
-      const pct = c.total ? Math.round((c.sent / c.total) * 100) : 0
-      return `<div class="group-item">
-        <div class="group-head">
-          <div>
-            <div class="group-name">${escapeHtml(c.name)} <span class="pill-tag ${cls}">${label}</span></div>
-            <div class="group-meta">${c.total} مستلم · ${c.sent} تم · ${c.failed} فشل${c.scheduled_at ? ` · مجدولة ${fmtTime(c.scheduled_at)}` : ''} · ${fmtDate(c.created_at)}</div>
-            <div class="progress" style="margin-top:8px;max-width:320px"><div class="progress-fill" style="width:${pct}%"></div></div>
-          </div>
-          <div class="group-actions">
-            ${['draft', 'scheduled', 'paused'].includes(c.status) ? `<button class="btn btn-quiet" data-cstart="${c.id}">تشغيل</button>` : ''}
-            ${c.status === 'running' ? `<button class="btn btn-quiet" data-cpause="${c.id}">إيقاف مؤقت</button>` : ''}
-            ${['running', 'paused', 'scheduled'].includes(c.status) ? `<button class="btn btn-quiet" data-cstop="${c.id}">إيقاف نهائي</button>` : ''}
-            ${c.failed ? `<button class="btn btn-quiet" data-cretry="${c.id}">إعادة الفاشل</button>` : ''}
-            <button class="btn btn-quiet" data-copen="${c.id}">التفاصيل</button>
-            <button class="btn btn-quiet" data-cdel="${c.id}">حذف</button>
-          </div>
-        </div>
-      </div>`
-    })
-    .join('')
-}
+/* ------------------------------------------------------------- delegation */
 
-$('#campaign-list').addEventListener('click', async (event) => {
-  const start = event.target.closest('[data-cstart]')
-  const pause = event.target.closest('[data-cpause]')
-  const stop = event.target.closest('[data-cstop]')
-  const retry = event.target.closest('[data-cretry]')
-  const open = event.target.closest('[data-copen]')
-  const del = event.target.closest('[data-cdel]')
+document.addEventListener('click', async (event) => {
+  const el = event.target.closest('[data-act]')
+  if (!el) return
+  const act = el.dataset.act
+  const id = el.dataset.id ? Number(el.dataset.id) : null
+
   try {
-    if (start) {
-      toast('بتبدأ…')
-      await api(`/api/campaigns/${start.dataset.cstart}/start`, { method: 'POST', body: {} }).catch((err) => toast(err.message, 'err'))
-      await loadCampaigns()
-    }
-    if (pause) {
-      await api(`/api/campaigns/${pause.dataset.cpause}/pause`, { method: 'POST' })
-      await loadCampaigns()
-    }
-    if (stop) {
-      await api(`/api/campaigns/${stop.dataset.cstop}/stop`, { method: 'POST' })
-      await loadCampaigns()
-    }
-    if (retry) {
-      const r = await api(`/api/campaigns/${retry.dataset.cretry}/retry`, { method: 'POST' })
-      toast(`اتجدول ${r.requeued} للمحاولة تاني.`, 'ok')
-      await loadCampaigns()
-    }
-    if (open) await openCampaign(Number(open.dataset.copen))
-    if (del) {
-      if (!confirm('حذف الحملة وسجلها؟')) return
-      await api(`/api/campaigns/${del.dataset.cdel}`, { method: 'DELETE' })
-      await loadCampaigns()
-    }
-  } catch (err) {
-    toast(err.message, 'err')
-  }
-})
-
-async function openCampaign(id) {
-  const { campaign, recipients } = await api(`/api/campaigns/${id}`)
-  const [label] = CAMPAIGN_STATUS[campaign.status] || [campaign.status]
-  openModal(
-    `
-    <div class="modal-head"><h2>${escapeHtml(campaign.name)} · ${label}</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <p class="summary">${campaign.counts.total} مستلم · ${campaign.counts.sent || 0} تم · ${campaign.counts.failed || 0} فشل · ${campaign.counts.pending || 0} متبقي</p>
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>الاسم</th><th>الرقم</th><th>الحالة</th><th>المحاولات</th><th>السبب</th><th>الوقت</th></tr></thead>
-        <tbody>${recipients
-          .map(
-            (r) => `<tr><td>${escapeHtml(r.name || '—')}</td><td class="num">+${escapeHtml(r.phone)}</td>
-            <td><span class="pill-tag ${(LOG_STATUS[r.status] || ['', ''])[1]}">${escapeHtml(logStatusLabel(r.status))}</span></td>
-            <td class="muted-cell">${r.attempts}</td><td class="muted-cell" title="${escapeHtml(r.error || '')}">${escapeHtml(r.error || '—')}</td>
-            <td class="muted-cell">${r.sent_at ? fmtTime(r.sent_at) : '—'}</td></tr>`,
-          )
-          .join('')}</tbody>
-      </table></div>
-    </div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إغلاق</button></div>
-  `,
-    { wide: true },
-  )
-}
-
-$('#btn-save-campaign').addEventListener('click', () => {
-  const message = $('#message').value
-  if (!message.trim()) return toast('اكتب رسالة الأول.', 'err')
-  const total = state.preview?.total || 0
-  openModal(`
-    <div class="modal-head"><h2>حفظ كحملة</h2><button class="icon-btn" data-close>×</button></div>
-    <div class="modal-body">
-      <div class="form-grid">
-        <label>اسم الحملة<input id="cmp-name" class="field" placeholder="مثال: عرض ديسمبر" /></label>
-        <label>جدولة (اختياري)<input id="cmp-when" class="field" type="datetime-local" /></label>
-      </div>
-      <p class="summary">${total} مستلم · ${Math.ceil(total / (Number($('#batch-size').value) || 5))} دفعة</p>
-      <p class="hint">لو سبت التاريخ فاضي بتتحفظ كمسودة وتشغلها بنفسك من شاشة الحملات.</p>
-    </div>
-    <div class="modal-foot"><button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="cmp-save">حفظ</button></div>
-  `)
-  $('#cmp-save').addEventListener('click', async () => {
-    const when = $('#cmp-when').value
-    try {
-      const { campaign } = await api('/api/campaigns', {
-        method: 'POST',
-        body: {
-          name: $('#cmp-name').value,
-          message,
-          target: targetBody(),
-          ...sendOptions(),
-          scheduledAt: when ? new Date(when).toISOString() : null,
-          saveDraft: true,
+    if (act === 'nav') return switchView(el.dataset.view)
+    if (act === 'accounts') return openAccountsSheet()
+    if (act === 'new-account') return newAccountSheet()
+    if (act === 'open-account') return openAccount(el.dataset.id)
+    if (act === 'close-account') {
+      return confirmSheet({
+        title: 'قفل الحساب',
+        text: 'هيقفل الرقم وترجع الأداة فاضية. البيانات والجلسة بتفضل محفوظة وتقدر تفتحه تاني.',
+        confirmLabel: 'قفل',
+        onConfirm: async () => {
+          await api('/api/accounts/close', { method: 'POST' })
+          state.selected.clear()
+          await refreshState()
+          switchView('none')
         },
       })
-      closeModal()
-      toast(when ? 'اتجدولت الحملة.' : 'اتحفظت كمسودة.', 'ok')
-      state.campaigns = null
-      switchView('campaigns')
-      await loadCampaigns()
-      void campaign
-    } catch (err) {
-      toast(err.message, 'err')
     }
-  })
-})
-
-/* --------------------------------------------------------------- send log */
-
-// 'delivered' is here only because the platform may report it; the app never writes it itself.
-const LOG_STATUS = {
-  pending: ['في الانتظار', ''],
-  processing: ['جاري الإرسال', 'pill-warn'],
-  sent: ['اتبعتت', 'pill-ok'],
-  delivered: ['اتسلمت', 'pill-ok'],
-  failed: ['فشلت', 'pill-off'],
-  skipped: ['متخطاة', ''],
-  cancelled: ['اتلغت', 'pill-off'],
-}
-
-const logStatusLabel = (status) => (LOG_STATUS[status] || [status, ''])[0]
-
-async function loadLog() {
-  if ($('#log-campaign') && $('#log-campaign').options.length <= 1) {
-    try {
-      const { campaigns } = await api('/api/campaigns')
-      fillCampaignFilter(campaigns)
-    } catch {
-      /* the filter stays on "كل الحملات" if this fails */
+    if (act === 'rename-account') {
+      const account = (state.accounts || []).find((a) => a.id === el.dataset.id)
+      openSheet(
+        sheetShell({
+          title: 'اسم الحساب',
+          body: `<label>الاسم<input id="acc-label" class="field" value="${esc(account?.label || '')}" /></label>`,
+          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="acc-save">حفظ</button>`,
+        }),
+      )
+      $('#acc-save').addEventListener('click', async () => {
+        await api(`/api/accounts/${el.dataset.id}`, { method: 'PATCH', body: { label: $('#acc-label').value.trim() } })
+        closeSheet()
+        await refreshState()
+        if (state.view === 'account') loadAccountView()
+        if (state.view === 'more') renderMore()
+      })
+      return
     }
-  }
-  const params = new URLSearchParams({
-    q: $('#log-search').value.trim(),
-    status: $('#log-status').value,
-    page: state.logPage || 1,
-    limit: 50,
-  })
-  if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
-  if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
-  if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+    if (act === 'delete-account') {
+      const account = (state.accounts || []).find((a) => a.id === el.dataset.id)
+      return confirmSheet({
+        title: 'حذف حساب',
+        text: `هتحذف <b>${esc(account?.label || '')}</b> وكل بياناته: الأرقام والقوالب والحملات والسجل. مش هينفع ترجع.`,
+        confirmLabel: 'حذف نهائي',
+        danger: true,
+        onConfirm: async () => {
+          await api(`/api/accounts/${el.dataset.id}`, { method: 'DELETE' })
+          await refreshState()
+          switchView(state.active ? state.view : 'none')
+        },
+      })
+    }
 
-  try {
-    const data = await api(`/api/log?${params}`)
-    state.log = data
-    renderLog()
-    const from = data.total ? (data.page - 1) * data.limit + 1 : 0
-    const to = Math.min(data.page * data.limit, data.total)
-    $('#log-info').textContent = `${from}–${to} من ${data.total}`
-    $('#log-prev').disabled = data.page <= 1
-    $('#log-next').disabled = to >= data.total
+    /* contacts */
+    if (act === 'contacts-prev') {
+      if (state.page > 1) {
+        state.page -= 1
+        loadContacts()
+      }
+      return
+    }
+    if (act === 'contacts-next') {
+      state.page += 1
+      loadContacts()
+      return
+    }
+    if (act === 'new-contact') return contactFormSheet(null)
+    if (act === 'edit-contact') return contactFormSheet(state.contacts.find((c) => c.id === id))
+    if (act === 'toggle-dnc') {
+      const contact = state.contacts.find((c) => c.id === id)
+      await api(`/api/contacts/${id}`, { method: 'PATCH', body: { dnc: !contact.dnc, dncReason: contact.dnc ? '' : 'ممنوع من الرسائل' } })
+      toast(contact.dnc ? 'اتشال من DNC.' : 'اتضاف لـ DNC.', 'ok')
+      return loadContacts()
+    }
+    if (act === 'delete-contact') {
+      const contact = state.contacts.find((c) => c.id === id)
+      return confirmSheet({
+        title: 'حذف رقم',
+        text: `هتحذف <b>${esc(contact?.name || contact?.phone || '')}</b> نهائي.`,
+        confirmLabel: 'حذف',
+        danger: true,
+        onConfirm: async () => {
+          await api(`/api/contacts/${id}`, { method: 'DELETE' })
+          toast('اتحذف.', 'ok')
+          loadContacts()
+        },
+      })
+    }
+    if (act === 'export-menu') return exportMenu(el.dataset.kind)
+    if (act === 'do-export') {
+      window.location.href = el.dataset.url
+      closeSheet()
+      return
+    }
+    if (act === 'import-open') return openImportSheet()
+
+    /* groups */
+    if (act === 'create-group') {
+      const name = $('#new-group-name').value.trim()
+      if (!name) return toast('اكتب اسم المجموعة.', 'err')
+      await api('/api/groups', { method: 'POST', body: { name, vip: $('#new-group-vip').checked } })
+      $('#new-group-name').value = ''
+      $('#new-group-vip').checked = false
+      toast('اتعملت المجموعة.', 'ok')
+      return loadGroupsView()
+    }
+    if (act === 'group-members') return openMembersSheet(state.groups.find((g) => g.id === id))
+    if (act === 'group-vip') {
+      const g = state.groups.find((x) => x.id === id)
+      await api(`/api/groups/${id}`, { method: 'PATCH', body: { vip: !g.vip } })
+      return loadGroupsView()
+    }
+    if (act === 'group-rename') {
+      const g = state.groups.find((x) => x.id === id)
+      openSheet(
+        sheetShell({
+          title: 'اسم المجموعة',
+          body: `<input id="g-name" class="field" value="${esc(g?.name || '')}" />`,
+          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="g-save">حفظ</button>`,
+        }),
+      )
+      $('#g-save').addEventListener('click', async () => {
+        await api(`/api/groups/${id}`, { method: 'PATCH', body: { name: $('#g-name').value.trim() } })
+        closeSheet()
+        loadGroupsView()
+      })
+      return
+    }
+    if (act === 'group-delete') {
+      const g = state.groups.find((x) => x.id === id)
+      return confirmSheet({
+        title: 'حذف المجموعة',
+        text: `حذف <b>${esc(g?.name || '')}</b>؟ الأرقام نفسها مش هتتحذف.`,
+        confirmLabel: 'حذف',
+        danger: true,
+        onConfirm: async () => {
+          await api(`/api/groups/${id}`, { method: 'DELETE' })
+          loadGroupsView()
+        },
+      })
+    }
+
+    /* templates */
+    if (act === 'save-tpl') {
+      const name = $('#tpl-name').value.trim()
+      const body = $('#tpl-body').value
+      if (!body.trim()) return toast('اكتب نص القالب.', 'err')
+      if (state.editingTemplate) await api(`/api/templates/${state.editingTemplate}`, { method: 'PATCH', body: { name, body } })
+      else await api('/api/templates', { method: 'POST', body: { name, body } })
+      state.editingTemplate = null
+      $('#tpl-name').value = ''
+      $('#tpl-body').value = ''
+      $('#tpl-status').textContent = 'اتحفظ على الحساب ده.'
+      await loadTemplates()
+      toast('اتحفظ القالب.', 'ok')
+      return
+    }
+    if (act === 'edit-tpl') {
+      const t = state.templates.find((x) => x.id === id)
+      state.editingTemplate = t.id
+      $('#tpl-name').value = t.name
+      $('#tpl-body').value = t.body
+      renderTemplates()
+      return
+    }
+    if (act === 'tpl-cancel') {
+      state.editingTemplate = null
+      $('#tpl-name').value = ''
+      $('#tpl-body').value = ''
+      return renderTemplates()
+    }
+    if (act === 'delete-tpl') {
+      return confirmSheet({
+        title: 'حذف قالب',
+        text: 'هيتحذف من الحساب ده نهائي.',
+        confirmLabel: 'حذف',
+        danger: true,
+        onConfirm: async () => {
+          await api(`/api/templates/${id}`, { method: 'DELETE' })
+          loadTemplates()
+        },
+      })
+    }
+    if (act === 'use-tpl') {
+      const t = state.templates.find((x) => x.id === id)
+      if (!t) return
+      switchView('send')
+      $('#message').value = t.body
+      renderPlan()
+      return
+    }
+
+    /* send */
+    if (act === 'target') {
+      state.target = el.dataset.target
+      $$('#target-seg button').forEach((b) => b.classList.toggle('is-active', b === el))
+      $('#group-row').hidden = state.target !== 'group'
+      $('#picker-block').hidden = state.target !== 'selected'
+      renderPlan()
+      return
+    }
+    if (act === 'select-all') {
+      const q = ($('#contact-search').value || '').trim().toLowerCase()
+      const list = (state.picker || []).filter((c) => !c.dnc && (!q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q)))
+      list.forEach((c) => state.selected.add(c.id))
+      renderPicker()
+      renderPlan()
+      toast(`اتحدد ${count(list.length, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+      return
+    }
+    if (act === 'select-none') {
+      state.selected.clear()
+      renderPicker()
+      renderPlan()
+      return
+    }
+    if (act === 'insert-token') {
+      const area = $('#message')
+      const insert = el.dataset.token
+      const start = area.selectionStart ?? area.value.length
+      area.value = area.value.slice(0, start) + insert + area.value.slice(area.selectionEnd ?? start)
+      area.focus()
+      area.selectionStart = area.selectionEnd = start + insert.length
+      renderPlan()
+      return
+    }
+    if (act === 'review') return openReview({ dryRun: false })
+    if (act === 'dry-run') return openReview({ dryRun: true })
+    if (act === 'save-campaign') return saveCampaignSheet()
+    if (act === 'stop-send') {
+      await api('/api/send/stop', { method: 'POST' })
+      toast('هيقف بعد الرسالة الحالية.')
+      return
+    }
+
+    /* campaigns */
+    if (act === 'campaign-start') {
+      toast('بتبدأ…')
+      await api(`/api/campaigns/${id}/start`, { method: 'POST', body: {} })
+      return loadCampaigns()
+    }
+    if (act === 'campaign-pause') {
+      await api(`/api/campaigns/${id}/pause`, { method: 'POST' })
+      return loadCampaigns()
+    }
+    if (act === 'campaign-stop') {
+      await api(`/api/campaigns/${id}/stop`, { method: 'POST' })
+      return loadCampaigns()
+    }
+    if (act === 'campaign-retry') {
+      const r = await api(`/api/campaigns/${id}/retry`, { method: 'POST' })
+      toast(`اتجدول ${num(r.requeued)} للمحاولة تاني.`, 'ok')
+      return loadCampaigns()
+    }
+    if (act === 'campaign-open') return openCampaign(id)
+    if (act === 'campaign-delete') {
+      return confirmSheet({
+        title: 'حذف الحملة',
+        text: 'هتتحذف الحملة وسجل مستلميها.',
+        confirmLabel: 'حذف',
+        danger: true,
+        onConfirm: async () => {
+          await api(`/api/campaigns/${id}`, { method: 'DELETE' })
+          loadCampaigns()
+        },
+      })
+    }
+
+    /* log */
+    if (act === 'log-prev') {
+      if ((state.logPage || 1) > 1) {
+        state.logPage -= 1
+        loadLog()
+      }
+      return
+    }
+    if (act === 'log-next') {
+      state.logPage = (state.logPage || 1) + 1
+      loadLog()
+      return
+    }
+    if (act === 'log-detail') return logDetailSheet(id)
+    if (act === 'export-log') {
+      const params = new URLSearchParams({ q: $('#log-search').value.trim(), status: $('#log-status').value })
+      if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
+      if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
+      if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
+      openSheet(
+        sheetShell({
+          title: 'تصدير السجل',
+          body: `<div class="list">
+            <div class="item"><div class="item-body"><div class="item-title">CSV</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=csv">تنزيل</button></div></div>
+            <div class="item"><div class="item-body"><div class="item-title">Excel</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=xlsx">تنزيل</button></div></div>
+            <div class="item"><div class="item-body"><div class="item-title">JSON</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=json">تنزيل</button></div></div>
+          </div>`,
+        }),
+      )
+      return
+    }
+
+    /* account */
+    if (act === 'connect') {
+      await api('/api/connect', { method: 'POST' })
+      return refreshState()
+    }
+    if (act === 'pair') {
+      const { code } = await api('/api/pairing-code', { method: 'POST', body: { phone: $('#pair-phone').value } })
+      $('#pair-code').textContent = code
+      return
+    }
+    if (act === 'logout-device') {
+      return confirmSheet({
+        title: 'خروج من الجهاز',
+        text: 'هتفصل الجلسة عن الحساب ده. هتحتاج تمسح الكود تاني.',
+        confirmLabel: 'خروج',
+        danger: true,
+        onConfirm: async () => {
+          await api('/api/logout', { method: 'POST' })
+          await refreshState()
+        },
+      })
+    }
+    if (act === 'remove-photo') {
+      await api('/api/profile/photo', { method: 'DELETE' })
+      await loadProfile()
+      toast('اتشالت الصورة.', 'ok')
+      return
+    }
+    if (act === 'preview-profile') {
+      const field = el.dataset.field
+      const value = field === 'name' ? $('#profile-name').value : $('#profile-about').value
+      openSheet(
+        sheetShell({
+          title: 'معاينة',
+          body: `<div class="preview">${esc(value || '(فاضي)')}</div>`,
+          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="apply-profile">حفظ</button>`,
+        }),
+      )
+      $('#apply-profile').addEventListener('click', async () => {
+        await api(`/api/profile/${field}`, { method: 'POST', body: { [field]: value } })
+        closeSheet()
+        toast('اتحفظ.', 'ok')
+        refreshState()
+      })
+      return
+    }
+    if (act === 'preview-status') {
+      const text = $('#status-body').value
+      if (!text.trim() && !state.statusImage) return toast('اكتب نص أو اختار صورة.', 'err')
+      openSheet(
+        sheetShell({
+          title: 'معاينة الستوري',
+          body: `${state.statusImage ? `<img src="${state.statusImage}" alt="" style="width:100%;border-radius:10px;border:1px solid var(--line)" />` : ''}
+            ${text.trim() ? `<div class="preview">${esc(text)}</div>` : ''}
+            <p class="hint">الجمهور في واتساب إعداد على مستوى الحساب، مش لكل ستوري.</p>`,
+          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-status">نشر</button>`,
+        }),
+      )
+      $('#do-status').addEventListener('click', async () => {
+        $('#do-status').disabled = true
+        try {
+          await api('/api/status', { method: 'POST', body: { text, image: state.statusImage } })
+          closeSheet()
+          $('#status-body').value = ''
+          state.statusImage = null
+          $('#status-image-name').textContent = ''
+          $('#status-result').textContent = 'تم النشر.'
+          toast('تم النشر.', 'ok')
+        } catch (err) {
+          closeSheet()
+          $('#status-result').textContent = `فشل النشر: ${err.message}`
+        }
+      })
+      return
+    }
+    if (act === 'backup') {
+      $('#backup-status').textContent = 'بيتنزل…'
+      window.location.href = '/api/backup'
+      setTimeout(() => {
+        $('#backup-status').textContent = 'اتنزلت.'
+      }, 1500)
+      return
+    }
   } catch (err) {
     toast(err.message, 'err')
   }
-}
+})
 
-function renderLog() {
-  const rows = state.log?.rows || []
-  const table = $('#log-table')
-  if (!rows.length) {
-    table.innerHTML = '<tbody><tr><td class="empty">مفيش عمليات مطابقة.</td></tr></tbody>'
-    return
-  }
-  table.innerHTML = `
-    <thead><tr><th>المستلم</th><th>الرقم</th><th>الحملة</th><th>الحالة</th><th>المحاولات</th><th>السبب</th><th>آخر تحديث</th><th>معرف العملية</th></tr></thead>
-    <tbody>${rows
-      .map((r) => {
-        const [label, cls] = LOG_STATUS[r.status] || [r.status, '']
-        return `<tr>
-          <td>${escapeHtml(r.name || '—')}</td>
-          <td class="num">+${escapeHtml(r.phone)}</td>
-          <td class="muted-cell">${escapeHtml(r.campaign_name || '—')}</td>
-          <td><span class="pill-tag ${cls}">${label}</span></td>
-          <td class="muted-cell">${r.attempts}</td>
-          <td class="muted-cell">${escapeHtml(r.error || '—')}</td>
-          <td class="muted-cell">${fmtTime(r.updated_at)}</td>
-          <td class="muted-cell" style="direction:ltr;font-size:11px" title="${escapeHtml(r.op_id)}">${escapeHtml(String(r.op_id || '').slice(-8))}</td>
-        </tr>`
-      })
-      .join('')}</tbody>`
-}
+/* ----------------------------------------------------------- input events */
 
+$('#contact-list').addEventListener('change', (event) => {
+  const box = event.target.closest('input[type="checkbox"]')
+  if (!box) return
+  const id = Number(box.dataset.id)
+  if (box.checked) state.selected.add(id)
+  else state.selected.delete(id)
+  renderPickerCount()
+  renderPlan()
+})
+
+$('#contact-search').addEventListener('input', renderPicker)
+$('#message').addEventListener('input', renderPlan)
+;['#batch-size', '#batch-pause', '#delay-min', '#delay-max'].forEach((sel) => $(sel).addEventListener('input', renderPlan))
+$('#group-select').addEventListener('change', (event) => {
+  state.groupId = event.target.value
+  const group = state.groups.find((g) => g.id === Number(state.groupId))
+  $('#group-count').textContent = group ? `${num(group.count)} عضو` : ''
+  renderPlan()
+})
+$('#c-search').addEventListener('input', () => {
+  state.page = 1
+  clearTimeout(window.__searchTimer)
+  window.__searchTimer = setTimeout(loadContacts, 250)
+})
+;['#c-sort', '#c-group', '#c-tag', '#c-dnc'].forEach((sel) => {
+  $(sel).addEventListener('change', () => {
+    state.page = 1
+    loadContacts()
+  })
+})
 $('#log-search').addEventListener('input', () => {
   state.logPage = 1
   clearTimeout(window.__logTimer)
@@ -1653,49 +1797,53 @@ $('#log-search').addEventListener('input', () => {
     loadLog()
   })
 })
-$('#log-prev').addEventListener('click', () => {
-  if ((state.logPage || 1) > 1) {
-    state.logPage = (state.logPage || 1) - 1
-    loadLog()
+
+$('#image').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) return
+  state.image = await readFile(file)
+  $('#attach').hidden = false
+  $('#attach').textContent = `صورة مرفقة: ${file.name}`
+})
+
+$('#photo').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) return
+  const image = await readFile(file)
+  openSheet(
+    sheetShell({
+      title: 'صورة البروفايل',
+      body: `<img src="${image}" alt="" style="width:150px;height:150px;border-radius:50%;object-fit:cover;display:block;margin:0 auto;border:1px solid var(--line)" />`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-photo">حفظ</button>`,
+    }),
+  )
+  $('#do-photo').addEventListener('click', async () => {
+    try {
+      await api('/api/profile/photo', { method: 'POST', body: { image } })
+      closeSheet()
+      await loadProfile()
+      toast('اتغيرت الصورة.', 'ok')
+    } catch (err) {
+      closeSheet()
+      $('#profile-status').textContent = `فشل: ${err.message}`
+    }
+  })
+})
+
+$('#status-image').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0]
+  if (!file) {
+    state.statusImage = null
+    $('#status-image-name').textContent = ''
+    return
   }
-})
-$('#log-next').addEventListener('click', () => {
-  state.logPage = (state.logPage || 1) + 1
-  loadLog()
-})
-
-function logExportUrl(format) {
-  const params = new URLSearchParams({ format, q: $('#log-search').value.trim(), status: $('#log-status').value })
-  if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
-  if ($('#log-from').value) params.set('from', `${$('#log-from').value}T00:00:00`)
-  if ($('#log-to').value) params.set('to', `${$('#log-to').value}T23:59:59`)
-  return `/api/log/export?${params}`
-}
-
-$('#btn-export-csv').addEventListener('click', () => {
-  window.location.href = logExportUrl('csv')
-})
-$('#btn-export-xlsx').addEventListener('click', () => {
-  window.location.href = logExportUrl('xlsx')
-})
-
-/* ---------------------------------------------------------------- backup */
-
-$('#btn-backup').addEventListener('click', () => {
-  $('#backup-status').textContent = 'بيتنزل…'
-  window.location.href = '/api/backup'
-  setTimeout(() => {
-    $('#backup-status').textContent = 'اتنزلت.'
-  }, 1500)
+  state.statusImage = await readFile(file)
+  $('#status-image-name').textContent = file.name
 })
 
 $('#restore-file').addEventListener('change', async (event) => {
   const file = event.target.files?.[0]
   if (!file) return
-  if (!confirm('الاستعادة هتستبدل قاعدة البيانات الحالية بعد إعادة التشغيل. متأكد؟')) {
-    event.target.value = ''
-    return
-  }
   try {
     const dataUrl = await readFile(file)
     const result = await api('/api/restore', { method: 'POST', body: { file: dataUrl } })
@@ -1704,3 +1852,56 @@ $('#restore-file').addEventListener('change', async (event) => {
     $('#backup-status').textContent = `فشل: ${err.message}`
   }
 })
+
+/* ------------------------------------------------------------------- SSE */
+
+function connectEvents() {
+  const source = new EventSource('/api/events')
+  source.onerror = () => {
+    clientLog('EVENTSOURCE FAILED /api/events')
+    source.close()
+    setTimeout(connectEvents, 3000)
+  }
+  source.onmessage = (event) => {
+    let payload
+    try {
+      payload = JSON.parse(event.data)
+    } catch {
+      return
+    }
+    if (payload.type === 'status') {
+      const before = state.status.status
+      state.status = { ...state.status, ...payload.data }
+      renderStatus()
+      if (payload.data.status === 'open' && before !== 'open') {
+        refreshState()
+        if (state.view === 'account') loadProfile()
+        if (state.view === 'dashboard') loadDashboard()
+      }
+    }
+    if (payload.type === 'send') renderSendState(payload.data)
+    if (payload.type === 'campaign' && state.view === 'campaigns') loadCampaigns()
+  }
+}
+
+/* ------------------------------------------------------------------ boot */
+
+function detectMobile() {
+  state.isMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) || window.matchMedia('(max-width: 899px)').matches
+  document.documentElement.dataset.ui = state.isMobile ? 'mobile' : 'desktop'
+}
+
+async function boot() {
+  detectMobile()
+  await refreshState()
+  if (state.active) {
+    await Promise.all([loadLookups(), loadTemplates()])
+    switchView('dashboard')
+  } else {
+    switchView('none')
+  }
+  connectEvents()
+  loadAbout()
+}
+
+boot()
