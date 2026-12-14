@@ -626,7 +626,10 @@ const DEFAULT_SETTINGS = {
   maxPerRun: 500,
   // A ceiling for one number in one day. Not a WhatsApp rule: a self-imposed limit so a long
   // list cannot turn into a single uninterrupted burst, which is what gets a number reported.
-  maxPerDay: 200,
+  // It is his to change, and high enough that a normal day never reaches it.
+  maxPerDay: 500,
+  // Pull the contacts WhatsApp knows for this number when the account opens.
+  syncContacts: true,
 }
 
 export function settingsGet() {
