@@ -881,7 +881,9 @@ function renderSendState(run) {
     ? run.waitingUntil
       ? `استراحة قبل الدفعة ${run.batchIndex + 1}`
       : `الدفعة ${run.batchIndex} من ${run.batchCount}`
-    : `خلص: ${num(run.sent)} تم، ${num(run.failed)} فشل${run.aborted ? ' · اتوقف' : ''}`
+    : run.stopReason === 'daily-cap'
+      ? `اتوقف عند الحد اليومي: ${num(run.sent)} تم، ${num(run.total - run.index)} مستني بكرة`
+      : `خلص: ${num(run.sent)} تم، ${num(run.failed)} فشل${run.aborted ? ' · اتوقف' : ''}`
   $('#progress-counts').textContent = `${num(run.index)}/${num(run.total)}`
   if (run.results?.length) {
     $('#run-log').innerHTML = run.results
