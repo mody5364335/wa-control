@@ -17,32 +17,19 @@ const PACKAGED_DIR = (() => {
 export const DATA_DIR = path.resolve(
   process.env.DATA_DIR || (PACKAGED_DIR ? path.join(PACKAGED_DIR, 'data') : path.join(process.cwd(), 'data')),
 )
-export const DB_PATH = path.join(DATA_DIR, 'wa-control.db')
 
 fs.mkdirSync(DATA_DIR, { recursive: true })
 
-// A restore uploaded in a previous run is applied before the database is opened.
-const INCOMING_DB = `${DB_PATH}.incoming`
-if (fs.existsSync(INCOMING_DB)) {
-  if (fs.existsSync(DB_PATH)) fs.copyFileSync(DB_PATH, `${DB_PATH}.before-restore`)
-  fs.copyFileSync(INCOMING_DB, DB_PATH)
-  fs.rmSync(INCOMING_DB, { force: true })
-  for (const suffix of ['-wal', '-shm']) fs.rmSync(`${DB_PATH}${suffix}`, { force: true })
-  console.log('  Restored the database from the uploaded backup.')
-}
-
-export const db = new DatabaseSync(DB_PATH)
 export const ENGINE = dbEngine
-try {
-  db.exec('PRAGMA journal_mode = WAL')
-} catch {
-  /* the in-memory engine has no journal modes */
-}
-db.exec('PRAGMA foreign_keys = ON')
 
 const now = () => new Date().toISOString()
 
-db.exec(`
+/* ---------------------------------------------------------------- schema */
+
+// One database per account, so there is nothing here that says which number a row belongs to:
+// the file it lives in is the number. The consent columns of 1.0.7 are gone; an upgraded
+// database still carries them, and nothing reads them any more.
+const SCHEMA = `
 CREATE TABLE IF NOT EXISTS contacts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   phone TEXT NOT NULL UNIQUE,
@@ -52,9 +39,6 @@ CREATE TABLE IF NOT EXISTS contacts (
   source_detail TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  consent INTEGER NOT NULL DEFAULT 0,
-  consent_at TEXT,
-  consent_source TEXT,
   dnc INTEGER NOT NULL DEFAULT 0,
   dnc_at TEXT,
   dnc_reason TEXT,
@@ -110,15 +94,7 @@ CREATE TABLE IF NOT EXISTS activity (
   detail TEXT,
   at TEXT NOT NULL
 );
-`)
 
-try {
-  db.exec('ALTER TABLE contacts ADD COLUMN fields TEXT')
-} catch {
-  /* column already there */
-}
-
-db.exec(`
 CREATE TABLE IF NOT EXISTS campaigns (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -154,7 +130,81 @@ CREATE TABLE IF NOT EXISTS campaign_recipients (
   UNIQUE(campaign_id, contact_id)
 );
 CREATE INDEX IF NOT EXISTS cr_campaign_idx ON campaign_recipients(campaign_id, status);
-`)
+`
+
+/* ----------------------------------------------------------- open / close */
+
+let handle = null
+let dbFile = null
+
+/**
+ * Opens one account's database and makes it the live one. Called by the accounts layer, which
+ * owns which account is open; nothing else in the app has to know a file name.
+ */
+export function openDatabase(file) {
+  closeDatabase()
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+
+  // A restore uploaded in a previous run is applied before the database is opened.
+  const incoming = `${file}.incoming`
+  if (fs.existsSync(incoming)) {
+    if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.before-restore`)
+    fs.copyFileSync(incoming, file)
+    fs.rmSync(incoming, { force: true })
+    for (const suffix of ['-wal', '-shm']) fs.rmSync(`${file}${suffix}`, { force: true })
+    console.log('  Restored the database from the uploaded backup.')
+  }
+
+  handle = new DatabaseSync(file)
+  dbFile = file
+  try {
+    handle.exec('PRAGMA journal_mode = WAL')
+  } catch {
+    /* the in-memory engine has no journal modes */
+  }
+  handle.exec('PRAGMA foreign_keys = ON')
+  handle.exec(SCHEMA)
+  return handle
+}
+
+export function closeDatabase() {
+  if (!handle) return
+  try {
+    if (typeof handle.flush === 'function') handle.flush()
+  } catch {
+    /* nothing left to save */
+  }
+  try {
+    if (typeof handle.close === 'function') handle.close()
+  } catch {
+    /* already closed */
+  }
+  handle = null
+  dbFile = null
+}
+
+export const isOpen = () => Boolean(handle)
+export const databaseFile = () => dbFile
+
+function live() {
+  if (!handle) {
+    throw Object.assign(new Error('مفيش حساب مفتوح. افتح حساب الأول.'), { statusCode: 409, code: 'no-account' })
+  }
+  return handle
+}
+
+/**
+ * The rest of the app calls db.prepare()/db.exec() exactly as before; this forwards to whatever
+ * database is open right now. Statements are prepared per call, so a closed handle is never
+ * reused across an account switch.
+ */
+export const db = {
+  prepare: (sql) => live().prepare(sql),
+  exec: (sql) => live().exec(sql),
+  get flush() {
+    return handle && typeof handle.flush === 'function' ? handle.flush.bind(handle) : undefined
+  },
+}
 
 /* --------------------------------------------------------------- helpers */
 
@@ -228,9 +278,6 @@ function shapeContact(row) {
     sourceDetail: row.source_detail || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    consent: !!row.consent,
-    consentAt: row.consent_at,
-    consentSource: row.consent_source,
     dnc: !!row.dnc,
     dncAt: row.dnc_at,
     dncReason: row.dnc_reason || '',
@@ -257,12 +304,11 @@ const SORTS = {
   updated: 'c.updated_at DESC',
 }
 
-export function contactsList({ q = '', sort = 'newest', groupId = null, tagId = null, consent = null, dnc = null, page = 1, limit = 50 } = {}) {
+function contactWhere({ q = '', groupId = null, tagId = null, dnc = null } = {}) {
   const where = []
   const params = []
-
   if (q) {
-    where.push('(c.name LIKE ? OR c.phone LIKE ? OR IFNULL(c.alt_phone, \'\') LIKE ? OR IFNULL(c.notes, \'\') LIKE ?)')
+    where.push("(c.name LIKE ? OR c.phone LIKE ? OR IFNULL(c.alt_phone, '') LIKE ? OR IFNULL(c.notes, '') LIKE ?)")
     const like = `%${q}%`
     params.push(like, like, like, like)
   }
@@ -274,22 +320,30 @@ export function contactsList({ q = '', sort = 'newest', groupId = null, tagId = 
     where.push('EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id = c.id AND ct.tag_id = ?)')
     params.push(tagId)
   }
-  if (consent === true) where.push('c.consent = 1')
-  if (consent === false) where.push('c.consent = 0')
   if (dnc === true) where.push('c.dnc = 1')
   if (dnc === false) where.push('c.dnc = 0')
+  return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params }
+}
 
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+export function contactsList({ q = '', sort = 'newest', groupId = null, tagId = null, dnc = null, page = 1, limit = 50 } = {}) {
+  const filter = contactWhere({ q, groupId, tagId, dnc })
   const order = SORTS[sort] || SORTS.newest
-  const size = Math.min(Math.max(Number(limit) || 50, 1), 500)
+  const size = Math.min(Math.max(Number(limit) || 50, 1), 5000)
   const offset = (Math.max(Number(page) || 1, 1) - 1) * size
 
-  const total = db.prepare(`SELECT COUNT(*) AS n FROM contacts c ${whereSql}`).get(...params).n
+  const total = db.prepare(`SELECT COUNT(*) AS n FROM contacts c ${filter.sql}`).get(...filter.params).n
   const rows = db
-    .prepare(`SELECT c.* FROM contacts c ${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`)
-    .all(...params, size, offset)
+    .prepare(`SELECT c.* FROM contacts c ${filter.sql} ORDER BY ${order} LIMIT ? OFFSET ?`)
+    .all(...filter.params, size, offset)
 
   return { total, page: Number(page) || 1, limit: size, contacts: rows.map(shapeContact) }
+}
+
+/** Every matching contact, for export. No paging: an export that silently stops at 500 is wrong. */
+export function contactsAll({ q = '', sort = 'name', groupId = null, tagId = null, dnc = null } = {}) {
+  const filter = contactWhere({ q, groupId, tagId, dnc })
+  const order = SORTS[sort] || SORTS.name
+  return db.prepare(`SELECT c.* FROM contacts c ${filter.sql} ORDER BY ${order}`).all(...filter.params).map(shapeContact)
 }
 
 export function contactGet(id) {
@@ -300,35 +354,21 @@ export function contactByPhone(phone) {
   return shapeContact(db.prepare('SELECT * FROM contacts WHERE phone = ?').get(phone))
 }
 
-export function contactCreate({ name = '', phone, altPhone = '', tags = [], consent = false, consentSource = '', notes = '', source = 'manual', sourceDetail = '', fields = null }) {
+export function contactCreate({ name = '', phone, altPhone = '', tags = [], notes = '', source = 'manual', sourceDetail = '', fields = null }) {
   const clean = normalisePhone(phone)
   if (!clean || !isSendablePhone(clean)) {
-    throw Object.assign(
-      new Error('الرقم مش مظبوط. اكتبه بكود الدولة من غير أصفار في الأول، مثال: 201001234567.'),
-      { statusCode: 400 },
-    )
+    throw Object.assign(new Error('الرقم مش مظبوط. اكتبه بكود الدولة من غير أصفار في الأول، مثال: 201001234567.'), {
+      statusCode: 400,
+    })
   }
   if (contactByPhone(clean)) throw Object.assign(new Error('الرقم ده موجود بالفعل.'), { statusCode: 409 })
   const ts = now()
   const info = db
     .prepare(
-      `INSERT INTO contacts (phone, alt_phone, name, source, source_detail, created_at, updated_at, consent, consent_at, consent_source, notes, fields)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO contacts (phone, alt_phone, name, source, source_detail, created_at, updated_at, notes, fields)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(
-      clean,
-      altPhone || null,
-      name || '',
-      source,
-      sourceDetail || null,
-      ts,
-      ts,
-      consent ? 1 : 0,
-      consent ? ts : null,
-      consent ? consentSource || source : null,
-      notes || null,
-      fields ? JSON.stringify(fields) : null,
-    )
+    .run(clean, altPhone || null, name || '', source, sourceDetail || null, ts, ts, notes || null, fields ? JSON.stringify(fields) : null)
   const id = Number(info.lastInsertRowid)
   setTags(id, tags)
   logActivity('contact.create', `${name} ${clean}`)
@@ -342,35 +382,25 @@ export function contactUpdate(id, patch = {}) {
 
   const phone = patch.phone !== undefined ? normalisePhone(patch.phone) : current.phone
   if (patch.phone !== undefined && (!phone || !isSendablePhone(phone))) {
-    throw Object.assign(
-      new Error('الرقم مش مظبوط. اكتبه بكود الدولة من غير أصفار في الأول، مثال: 201001234567.'),
-      { statusCode: 400 },
-    )
+    throw Object.assign(new Error('الرقم مش مظبوط. اكتبه بكود الدولة من غير أصفار في الأول، مثال: 201001234567.'), {
+      statusCode: 400,
+    })
   }
   if (phone !== current.phone) {
     const clash = contactByPhone(phone)
     if (clash && clash.id !== Number(id)) throw Object.assign(new Error('الرقم ده مستخدم في جهة اتصال تانية.'), { statusCode: 409 })
   }
 
-  const consent = patch.consent !== undefined ? (patch.consent ? 1 : 0) : current.consent
-  const consentAt = patch.consent !== undefined ? (patch.consent ? ts : null) : current.consent_at
-  const consentSource =
-    patch.consentSource !== undefined ? patch.consentSource : patch.consent ? current.consent_source || 'manual' : null
-
   const dnc = patch.dnc !== undefined ? (patch.dnc ? 1 : 0) : current.dnc
   const dncAt = patch.dnc !== undefined ? (patch.dnc ? ts : null) : current.dnc_at
 
   db.prepare(
-    `UPDATE contacts SET name = ?, phone = ?, alt_phone = ?, notes = ?, consent = ?, consent_at = ?, consent_source = ?,
-       dnc = ?, dnc_at = ?, dnc_reason = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE contacts SET name = ?, phone = ?, alt_phone = ?, notes = ?, dnc = ?, dnc_at = ?, dnc_reason = ?, updated_at = ? WHERE id = ?`,
   ).run(
     patch.name !== undefined ? patch.name : current.name,
     phone,
     patch.altPhone !== undefined ? patch.altPhone || null : current.alt_phone,
     patch.notes !== undefined ? patch.notes || null : current.notes,
-    consent,
-    consentAt,
-    consentSource,
     dnc,
     dncAt,
     patch.dncReason !== undefined ? patch.dncReason || null : current.dnc_reason,
@@ -402,11 +432,7 @@ export function setTags(contactId, tags = []) {
 
 /** Groups contacts that share a phone or an alt phone. */
 export function duplicates() {
-  const byPhone = db
-    .prepare(
-      `SELECT phone AS key, COUNT(*) AS n, GROUP_CONCAT(id) AS ids FROM contacts GROUP BY phone HAVING n > 1`,
-    )
-    .all()
+  const byPhone = db.prepare(`SELECT phone AS key, COUNT(*) AS n, GROUP_CONCAT(id) AS ids FROM contacts GROUP BY phone HAVING n > 1`).all()
   const byAlt = db
     .prepare(
       `SELECT alt_phone AS key, COUNT(*) AS n, GROUP_CONCAT(id) AS ids FROM contacts
@@ -416,7 +442,11 @@ export function duplicates() {
   const seen = new Set()
   const out = []
   for (const row of [...byPhone, ...byAlt]) {
-    const ids = String(row.ids).split(',').map(Number).filter(Boolean).sort((a, b) => a - b)
+    const ids = String(row.ids)
+      .split(',')
+      .map(Number)
+      .filter(Boolean)
+      .sort((a, b) => a - b)
     const key = ids.join('-')
     if (seen.has(key)) continue
     seen.add(key)
@@ -444,7 +474,6 @@ export function importContacts(rows = [], { updateExisting = false, sourceDetail
         contactUpdate(existing.id, {
           name: row.name || existing.name,
           fields: { ...(existing.fields || {}), ...(row.fields || {}) },
-          source: existing.source,
         })
         updated += 1
       }
@@ -589,7 +618,16 @@ export function templateDelete(id) {
 
 /* --------------------------------------------------------------- settings */
 
-const DEFAULT_SETTINGS = { batchSize: 5, batchPauseSec: 60, delayMin: 8, delayMax: 20, maxPerRun: 500 }
+const DEFAULT_SETTINGS = {
+  batchSize: 5,
+  batchPauseSec: 60,
+  delayMin: 8,
+  delayMax: 20,
+  maxPerRun: 500,
+  // A ceiling for one number in one day. Not a WhatsApp rule: a self-imposed limit so a long
+  // list cannot turn into a single uninterrupted burst, which is what gets a number reported.
+  maxPerDay: 200,
+}
 
 export function settingsGet() {
   const rows = db.prepare('SELECT key, value FROM settings').all()
@@ -607,6 +645,7 @@ export function settingsSave(patch = {}) {
 
 /** Contacts pushed by the WhatsApp client. Never overwrites a name he set himself. */
 export function upsertWhatsAppContacts(list = []) {
+  if (!isOpen()) return 0
   let changed = 0
   const ts = now()
   for (const c of list) {
@@ -626,9 +665,12 @@ export function upsertWhatsAppContacts(list = []) {
       }
       continue
     }
-    db.prepare(
-      `INSERT INTO contacts (phone, name, source, source_detail, created_at, updated_at) VALUES (?, ?, 'whatsapp', 'WhatsApp sync', ?, ?)`,
-    ).run(phone, c.name || c.notify || '', ts, ts)
+    db.prepare(`INSERT INTO contacts (phone, name, source, source_detail, created_at, updated_at) VALUES (?, ?, 'whatsapp', 'WhatsApp sync', ?, ?)`).run(
+      phone,
+      c.name || c.notify || '',
+      ts,
+      ts,
+    )
     changed += 1
   }
   return changed
@@ -641,7 +683,6 @@ export function dashboard() {
 
   const totalContacts = count('SELECT COUNT(*) AS n FROM contacts')
   const vipContacts = count('SELECT COUNT(DISTINCT gm.contact_id) AS n FROM group_members gm JOIN groups g ON g.id = gm.group_id WHERE g.vip = 1')
-  const withConsent = count('SELECT COUNT(*) AS n FROM contacts WHERE consent = 1')
   const dncCount = count('SELECT COUNT(*) AS n FROM contacts WHERE dnc = 1')
   const groups = count('SELECT COUNT(*) AS n FROM groups')
   const tags = count('SELECT COUNT(*) AS n FROM tags')
@@ -659,7 +700,6 @@ export function dashboard() {
   return {
     totalContacts,
     vipContacts,
-    withConsent,
     dncCount,
     groups,
     tags,
@@ -706,7 +746,7 @@ export function sendLog({ q = '', status = '', campaignId = null, from = '', to 
     .get(...params).n
   const rows = db
     .prepare(
-      `SELECT r.id, r.campaign_id, c.name AS campaign_name, r.name, r.phone, r.status, r.attempts, r.op_id, r.error, r.rendered, r.sent_at, r.updated_at
+      `SELECT r.id, r.campaign_id, c.name AS campaign_name, r.name, r.phone, r.status, r.attempts, r.op_id, r.error, r.rendered, r.sent_at, r.created_at, r.updated_at
        FROM campaign_recipients r LEFT JOIN campaigns c ON c.id = r.campaign_id
        ${whereSql} ORDER BY r.updated_at DESC LIMIT ? OFFSET ?`,
     )
@@ -717,6 +757,27 @@ export function sendLog({ q = '', status = '', campaignId = null, from = '', to 
 export function sendLogAll(filters = {}) {
   const { total, rows } = sendLog({ ...filters, limit: 2000, page: 1 })
   return { total, rows }
+}
+
+/** How many messages this number has already sent today, for the daily ceiling. */
+export function sentToday() {
+  const day = new Date().toISOString().slice(0, 10)
+  return db
+    .prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('sent','delivered') AND substr(COALESCE(sent_at, updated_at), 1, 10) = ?")
+    .get(day).n
+}
+
+export function logSummary() {
+  const n = (sql, ...params) => db.prepare(sql).get(...params).n
+  const day = new Date().toISOString().slice(0, 10)
+  return {
+    todaySent: n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'sent' AND substr(COALESCE(sent_at, updated_at),1,10) = ?", day),
+    todayFailed: n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'failed' AND substr(updated_at,1,10) = ?", day),
+    todaySkipped: n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'skipped' AND substr(updated_at,1,10) = ?", day),
+    allSent: n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'sent'"),
+    allFailed: n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status = 'failed'"),
+    pending: n("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('pending','processing')"),
+  }
 }
 
 export function campaignStats() {
@@ -751,7 +812,7 @@ export function backupTo(filePath) {
   // The portable engine keeps the database in memory, so a flushed copy is the backup.
   if (typeof db.flush === 'function') {
     db.flush()
-    fs.copyFileSync(DB_PATH, filePath)
+    fs.copyFileSync(databaseFile(), filePath)
     return filePath
   }
   db.exec(`VACUUM INTO '${String(filePath).replace(/'/g, "''")}'`)
@@ -771,6 +832,7 @@ function readLegacy(name, fallback) {
 }
 
 export function migrateLegacyJson() {
+  if (!isOpen()) return { migrated: false }
   const already = db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
   if (already > 0) return { migrated: false }
 
