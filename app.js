@@ -1196,7 +1196,7 @@ async function loadAbout() {
   try {
     const about = await api('/api/about')
     const html = `
-      <div class="credit-mark">W</div>
+      <div class="credit-mark"><svg viewBox="0 0 1024 1024" aria-hidden="true"><path d="M232 330 L392 700 L512 452 L632 700 L792 330" fill="none" stroke="currentColor" stroke-width="92" stroke-linejoin="miter" stroke-linecap="butt"/></svg></div>
       <div class="credit-body">
         <div class="credit-company">Qodra</div>
         <div class="credit-app">Wa.Control</div>
