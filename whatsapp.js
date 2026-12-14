@@ -85,10 +85,22 @@ function setState(patch) {
  */
 const seenContacts = new Map()
 
+/** The phone address of a contact, when WhatsApp gives one next to a lid address. */
+function phoneAddress(c) {
+  const raw = String(c?.phoneNumber || '')
+  const digits = raw.split('@')[0].replace(/\D/g, '')
+  return digits ? `${digits}@s.whatsapp.net` : null
+}
+
 function rememberContacts(list) {
   for (const c of list || []) {
     const id = c?.id || c?.jid
-    if (id) seenContacts.set(String(id), c)
+    if (!id) continue
+    // Newer WhatsApp hands contacts over under a lid, with the phone address beside it. Keep the
+    // phone address when there is one, so a real contact is not lost with the lid.
+    const phone = phoneAddress(c)
+    if (phone) seenContacts.set(phone, { ...c, id: phone, jid: phone })
+    else seenContacts.set(String(id), c)
   }
 }
 
@@ -107,7 +119,11 @@ export async function syncContacts({ force = false } = {}) {
     if (sock) {
       const groups = await withTimeout(sock.groupFetchAllParticipating(), 12000, 'جلب المجموعات').catch(() => null)
       for (const g of Object.values(groups || {})) {
-        for (const p of g.participants || []) extra.push({ id: p.id, jid: p.id, name: p.name || p.notify || '' })
+        for (const p of g.participants || []) {
+          // A participant can be listed under a lid too; phoneNumber is the address to keep.
+          const addr = p.phoneNumber || p.id
+          extra.push({ id: addr, jid: addr, name: p.name || p.notify || '' })
+        }
       }
     }
   } catch {
@@ -115,7 +131,7 @@ export async function syncContacts({ force = false } = {}) {
   }
 
   const list = [...seenContacts.values(), ...extra]
-  const added = upsertWhatsAppContacts(list)
+  const { added, skipped } = upsertWhatsAppContacts(list)
 
   const number = state.me?.number ? `+${state.me.number}` : ''
   const groupName = number ? `جهات واتساب · ${number}` : 'جهات واتساب'
@@ -136,15 +152,15 @@ export async function syncContacts({ force = false } = {}) {
   if (group) settingsSave({ waGroupId: group.id })
 
   const total = db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
-  const result = { ok: true, added, total, group: group?.name || groupName, groupCount: ids.length, at: new Date().toISOString() }
-  console.log(`[sync] ${added} new, ${ids.length} in the group, ${total} contacts total`)
+  const result = { ok: true, added, skipped, total, group: group?.name || groupName, groupCount: ids.length, at: new Date().toISOString() }
+  console.log(`[sync] ${added} new, ${skipped} not a phone number, ${ids.length} in the group, ${total} contacts total`)
   emit('contacts', { count: total, synced: result })
   return result
 }
 
 function onContacts(list) {
-  const changed = upsertWhatsAppContacts(list)
-  if (changed) emit('contacts', { count: contactCount() })
+  const { added } = upsertWhatsAppContacts(list)
+  if (added) emit('contacts', { count: contactCount() })
 }
 
 export function hasSession() {
