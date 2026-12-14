@@ -28,13 +28,28 @@ static const NSInteger kFailuresBeforeError = 3;
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor whiteColor];
+    // The panel's own background, so the app never flashes white between launch and first paint.
+    self.view.backgroundColor = [UIColor colorWithRed:0.969 green:0.973 blue:0.976 alpha:1.0];
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     config.allowsInlineMediaPlayback = YES;
+    // The panel is a native-feeling app, not a web page: no link previews on long press, no
+    // automatic zoom, and the page itself handles the safe-area insets through CSS.
+    config.suppressesIncrementalRendering = NO;
+    config.preferences.fraudulentWebsiteWarningEnabled = YES;
     self.webView = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:config];
     self.webView.navigationDelegate = self;
     self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.webView.opaque = NO;
+    self.webView.backgroundColor = [UIColor colorWithRed:0.969 green:0.973 blue:0.976 alpha:1.0];
+    if (@available(iOS 15.0, *)) {
+        self.webView.underPageBackgroundColor = [UIColor colorWithRed:0.969 green:0.973 blue:0.976 alpha:1.0];
+    }
+    self.webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    self.webView.scrollView.showsVerticalScrollIndicator = NO;
+    self.webView.scrollView.maximumZoomScale = 1.0;
+    self.webView.scrollView.minimumZoomScale = 1.0;
+    self.webView.allowsBackForwardNavigationGestures = NO;
     self.webView.hidden = YES;
     [self.view addSubview:self.webView];
 
@@ -236,6 +251,9 @@ static const NSInteger kFailuresBeforeError = 3;
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     if (self.showingError) return;
+    // A double tap on a button must not zoom the panel, and iOS must keep its own text size.
+    [webView evaluateJavaScript:@"document.documentElement.style.webkitTextSizeAdjust='100%';document.addEventListener('gesturestart',function(e){e.preventDefault()},{passive:false});"
+              completionHandler:nil];
     if (!self.panelUp) {
         self.panelUp = YES;
         WALog(@"panel loaded from %@", webView.URL.absoluteString);
