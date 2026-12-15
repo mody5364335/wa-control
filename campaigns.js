@@ -133,6 +133,64 @@ export function campaignRecipients(id, { status = '', q = '', limit = 500 } = {}
   return db.prepare(`SELECT * FROM campaign_recipients WHERE ${where.join(' AND ')} ORDER BY id LIMIT ?`).all(...params)
 }
 
+/**
+ * Who answered after this campaign went out, and who did not. A reply is any incoming message
+ * from that number after the campaign's own send to it, so a person who wrote before the campaign
+ * and never again is not counted as having answered it.
+ */
+export function campaignReplies(id) {
+  const campaign = campaignGet(Number(id))
+  if (!campaign) return null
+  const rows = db
+    .prepare(
+      `SELECT r.phone, r.name, r.status, r.sent_at AS sentAt, r.created_at AS createdAt,
+              (SELECT MIN(m.sent_at) FROM messages m
+                WHERE m.chat_phone = r.phone AND m.direction = 'in'
+                  AND m.sent_at > IFNULL(r.sent_at, r.created_at)) AS repliedAt
+         FROM campaign_recipients r WHERE r.campaign_id = ? ORDER BY r.id`,
+    )
+    .all(Number(id))
+  const sent = rows.filter((r) => r.status === 'sent' || r.status === 'delivered' || r.status === 'read')
+  const replied = sent.filter((r) => r.repliedAt)
+  const silent = sent.filter((r) => !r.repliedAt)
+  return {
+    campaign,
+    total: sent.length,
+    replied: replied.length,
+    silent: silent.length,
+    repliedPeople: replied.map((r) => ({ phone: r.phone, name: r.name || '', at: r.repliedAt })),
+    silentPeople: silent.map((r) => ({ phone: r.phone, name: r.name || '', sentAt: r.sentAt })),
+  }
+}
+
+/**
+ * The follow-up, as a draft and never as a send. It builds a campaign addressed only to the people
+ * who were sent the original and did not answer, so he can read the list and the message and
+ * decide. Nothing here starts a run.
+ */
+export function campaignFollowupDraft(id, { message = '', name = '' } = {}) {
+  const data = campaignReplies(Number(id))
+  if (!data) throw Object.assign(new Error('الحملة مش موجودة.'), { statusCode: 404 })
+  const text = String(message || '').trim()
+  if (!text) throw Object.assign(new Error('اكتب رسالة المتابعة.'), { statusCode: 400 })
+  if (!data.silent) throw Object.assign(new Error('مفيش حد مردّش على الحملة دي، فمفيش متابعة.'), { statusCode: 400 })
+  const contacts = db
+    .prepare(
+      `SELECT c.id FROM contacts c JOIN campaign_recipients r ON r.contact_id = c.id
+        WHERE r.campaign_id = ? AND r.status IN ('sent','delivered','read')
+          AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_phone = r.phone AND m.direction = 'in' AND m.sent_at > IFNULL(r.sent_at, r.created_at))`,
+    )
+    .all(Number(id))
+    .map((r) => r.id)
+  const campaign = campaignCreate({
+    name: name || `متابعة: ${data.campaign.name}`,
+    message: text,
+    recipients: contacts,
+    status: 'draft',
+  })
+  return { campaign, recipients: contacts.length, silent: data.silent }
+}
+
 /* -------------------------------------------------------------- readiness */
 
 /**
