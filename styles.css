@@ -68,9 +68,9 @@ a { color: var(--accent); text-decoration: none; }
   justify-content: space-between;
   gap: 10px;
   padding: calc(10px + var(--safe-t)) 16px 10px;
-  background: rgba(247, 248, 249, .92);
-  backdrop-filter: saturate(180%) blur(14px);
-  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  /* Opaque on purpose: content scrolling under a translucent bar ghosts through it and reads as
+     a clipped control rather than as a scrolled page. */
+  background: var(--bg);
   border-bottom: 1px solid var(--line-soft);
 }
 .mobile-bar-title { font-size: 16px; font-weight: 650; letter-spacing: -.2px; }
@@ -863,4 +863,13 @@ details.adv > #readiness { padding-bottom: 14px; }
 .auto-test-out { display: flex; flex-direction: column; gap: 6px; }
 .auto-test-body {
   font-size: 13.5px; background: var(--accent-soft); border-radius: 10px; padding: 9px 11px; white-space: pre-wrap;
+}
+
+/* On a phone a contact row has a name, a number, a reason and three actions. Three actions beside
+   the text leave room for four letters of the name, so the actions move under it instead. */
+@media (max-width: 560px) {
+  .list > .item.is-contact { flex-wrap: wrap; row-gap: 2px; }
+  .list > .item.is-contact .item-body { flex: 1 1 0; }
+  .list > .item.is-contact .item-actions { flex: 0 0 100%; justify-content: flex-end; margin: 0; padding: 0; }
+  .list > .item.is-contact .item-actions button { padding: 6px 10px; }
 }
