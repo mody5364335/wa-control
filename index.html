@@ -58,6 +58,10 @@
         <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><circle cx="18" cy="15" r="3"/></svg>
         الحملات
       </button>
+      <button class="nav-item" data-act="nav" data-view="auto">
+        <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 3 6"/><path d="M4 12v5h5"/><path d="M9 11h6M9 14h4"/></svg>
+        الرد التلقائي
+      </button>
       <button class="nav-item" data-act="nav" data-view="send">
         <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
         الإرسال
@@ -166,6 +170,50 @@
           </div>
           <div id="search-list" class="list"></div>
           <div id="search-more" class="list-foot"></div>
+        </div>
+      </section>
+
+      <section class="view" data-view="auto">
+        <header class="view-head">
+          <div><h1>الرد التلقائي</h1><p id="auto-sub">—</p></div>
+        </header>
+        <div class="card">
+          <div class="auto-switch">
+            <div>
+              <div class="auto-title">الرد التلقائي</div>
+              <div class="hint" id="auto-state">مقفول</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="auto-enabled" /><span class="switch-track"></span></label>
+          </div>
+          <p class="hint" style="margin-top:8px">مقفول لحد ما تظبطه وتشغله بنفسك. ومش بيرد على أي حد طلب وقف الرسائل أو طلب موظف.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>الكلمات والردود</h2><span class="hint" id="auto-count">—</span></div>
+          <div id="auto-rules" class="list"></div>
+          <div class="auto-add">
+            <input id="auto-keyword" class="field" placeholder="الكلمة، مثال: منيو" />
+            <textarea id="auto-reply" class="field" rows="2" placeholder="الرد اللي يتبعت"></textarea>
+            <button class="btn btn-primary btn-sm" data-act="auto-add">إضافة</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>بره المواعيد</h2></div>
+          <label class="check"><input type="checkbox" id="auto-use-hours" /> ابعت رد مختلف بره مواعيد العمل</label>
+          <div class="filters" style="margin-top:8px">
+            <input id="auto-from" class="field slim" placeholder="من 09:00" inputmode="numeric" />
+            <input id="auto-to" class="field slim" placeholder="لـ 23:00" inputmode="numeric" />
+          </div>
+          <textarea id="auto-closed" class="field" rows="2" placeholder="الرد بره المواعيد" style="margin-top:8px"></textarea>
+          <button class="btn btn-primary btn-sm" data-act="auto-save" style="margin-top:8px">حفظ المواعيد</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>جرّبها</h2></div>
+          <input id="auto-test" class="field" placeholder="اكتب رسالة زي اللي العميل يبعتها" />
+          <button class="btn btn-ghost btn-sm" data-act="auto-test" style="margin-top:8px">جرّب</button>
+          <div id="auto-test-out" style="margin-top:8px"></div>
         </div>
       </section>
 
