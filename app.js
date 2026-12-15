@@ -38,6 +38,7 @@ const state = {
   threadFirstAt: null,
   threadTotal: 0,
   threadSending: false,
+  threadQuery: '',
   statusImage: null,
   isMobile: false,
 }
@@ -474,6 +475,14 @@ function dayLabel(iso) {
   return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`
 }
 
+/** The search term inside a message, marked, with everything else escaped first. */
+function highlight(text, term) {
+  const safe = esc(text)
+  if (!term) return safe
+  const needle = esc(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return safe.replace(new RegExp(needle, 'gi'), (hit) => `<mark>${hit}</mark>`)
+}
+
 const chatTitle = (chat) => chat.name || `+${chat.phone}`
 const avatarText = (chat) => {
   const name = (chat.name || '').trim()
@@ -554,6 +563,9 @@ async function openThread(phone, name = '') {
   state.threadMessages = []
   state.threadFirstAt = null
   state.threadTotal = 0
+  state.threadQuery = ''
+  if ($('#thread-search-row')) $('#thread-search-row').hidden = true
+  if ($('#thread-search-input')) $('#thread-search-input').value = ''
   switchView('thread')
   await loadThread()
   api(`/api/chats/${state.threadPhone}/read`, { method: 'POST' }).then(() => refreshChatBadge()).catch(() => {})
@@ -562,7 +574,8 @@ async function openThread(phone, name = '') {
 async function loadThread({ before = null, keep = false } = {}) {
   if (!state.threadPhone) return
   try {
-    const data = await api(`/api/chats/${state.threadPhone}/messages?limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}`)
+    const q = state.threadQuery ? `&q=${encodeURIComponent(state.threadQuery)}` : ''
+    const data = await api(`/api/chats/${state.threadPhone}/messages?limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}${q}`)
     state.threadName = data.name || state.threadName
     state.threadTotal = data.total
     state.threadFirstAt = data.firstAt
@@ -595,10 +608,12 @@ function renderThread() {
         const sep = label !== lastDay ? `<div class="day-sep"><span>${esc(label)}</span></div>` : ''
         lastDay = label
         const mine = m.direction === 'out'
+        const text = m.body || KIND_LABEL[m.kind] || ''
+        const shown = state.threadQuery ? highlight(text, state.threadQuery) : esc(text)
         const tick = mine ? `<span class="tick ${m.status || ''}" title="${esc(m.status || '')}">${m.status === 'read' ? '✓✓' : m.status === 'delivered' ? '✓✓' : m.status === 'failed' ? '!' : '✓'}</span>` : ''
         return `${sep}<div class="bubble-row ${mine ? 'is-mine' : 'is-theirs'}">
           <div class="bubble ${mine ? 'mine' : 'theirs'}${m.status === 'failed' ? ' failed' : ''}">
-            <div class="bubble-text">${esc(m.body || KIND_LABEL[m.kind] || '')}</div>
+            <div class="bubble-text">${shown}</div>
             <div class="bubble-meta"><span class="bubble-time">${pad2(new Date(m.at).getHours())}:${pad2(new Date(m.at).getMinutes())}</span>${tick}</div>
           </div>
         </div>`
@@ -612,6 +627,11 @@ function renderThread() {
     ? ''
     : `<button class="btn btn-ghost btn-sm" data-act="thread-older">حمّل الأقدم</button>`
   const note = $('#thread-note')
+  if (note && state.threadQuery) {
+    note.innerHTML = `<p class="thread-note">${count(state.threadTotal, 'رسالة فيها', 'رسالتان فيهما', 'رسائل فيها')} «${esc(state.threadQuery)}».</p>`
+    renderReplyState()
+    return
+  }
   if (note) {
     note.innerHTML =
       reachedStart && firstAt
@@ -895,7 +915,8 @@ async function loadGroupsView() {
 function renderGroups() {
   const el = $('#group-list')
   if (!state.groups.length) {
-    el.innerHTML = '<div class="card"><div class="empty">مفيش مجموعات.</div></div>'
+    el.innerHTML =
+      '<div class="card"><div class="empty"><div class="empty-title">مفيش مجموعات لسه</div><div class="empty-hint">اجمع الأرقام في مجموعة، وعلّم اللي تحبه VIP وابعت للمجموعة من شاشة الإرسال في خطوة واحدة.</div></div></div>'
     return
   }
   el.innerHTML = state.groups
@@ -1019,7 +1040,7 @@ function renderTemplates() {
   const el = $('#tpl-list')
   if (!el) return
   if (!state.templates.length) {
-    el.innerHTML = '<div class="card"><div class="empty">مفيش قوالب.</div></div>'
+    el.innerHTML = '<div class="card"><div class="empty"><div class="empty-title">مفيش قوالب لسه</div><div class="empty-hint">احفظ الرسائل اللي بتكتبها كتير هنا، وبعدين اختار القالب من شاشة الإرسال بدل ما تكتبه من الأول كل مرة.</div></div></div>'
     return
   }
   el.innerHTML = state.templates
@@ -1270,7 +1291,12 @@ async function loadCampaigns() {
     const d = daily.daily || { sent: 0, cap: 200 }
     const pct = d.cap ? Math.min(100, Math.round((d.sent / d.cap) * 100)) : 0
     $('#campaign-readiness').innerHTML = `
-      <div class="card-head"><h2>الاستعداد للإرسال</h2><span class="hint">${state.status.status === 'open' ? 'واتساب متصل' : 'واتساب مش متصل'}</span></div>
+      <div class="card-head">
+        <h2>الاستعداد للإرسال</h2>
+        <span class="pill ${state.status.status === 'open' ? 'pill-ok' : 'pill-off'}">${
+          state.status.status === 'open' ? 'واتساب متصل' : 'واتساب مش متصل'
+        }</span>
+      </div>
       <div class="bar${pct > 85 ? ' is-high' : ''}"><i style="width:${pct}%"></i></div>
       <p class="hint" style="margin-top:8px">${num(d.sent)} من ${num(d.cap)} رسالة النهاردة. الحملة بتوقف لوحدها عند الحد.</p>`
   } catch (err) {
@@ -1281,7 +1307,8 @@ async function loadCampaigns() {
 function renderCampaigns() {
   const el = $('#campaign-list')
   if (!state.campaigns?.length) {
-    el.innerHTML = '<div class="card"><div class="empty">مفيش حملات. اكتب رسالة من شاشة الإرسال واحفظها كحملة.</div></div>'
+    el.innerHTML =
+      '<div class="card"><div class="empty"><div class="empty-title">مفيش حملات لسه</div><div class="empty-hint">اكتب رسالة من شاشة الإرسال، اختار المستلمين، واحفظها كحملة تتابع حالتها من هنا.</div></div></div>'
     return
   }
   el.innerHTML = state.campaigns
@@ -2091,6 +2118,18 @@ document.addEventListener('click', async (event) => {
       const oldest = state.threadMessages[state.threadMessages.length - 1]
       return oldest ? loadThread({ before: oldest.at, keep: true }) : undefined
     }
+    if (act === 'thread-search') {
+      const row = $('#thread-search-row')
+      row.hidden = !row.hidden
+      if (!row.hidden) $('#thread-search-input')?.focus()
+      return
+    }
+    if (act === 'thread-search-clear') {
+      state.threadQuery = ''
+      if ($('#thread-search-input')) $('#thread-search-input').value = ''
+      $('#thread-search-row').hidden = true
+      return loadThread()
+    }
     if (act === 'thread-export') {
       return window.open(`/api/chats/${state.threadPhone}/export?format=csv`, '_blank')
     }
@@ -2294,6 +2333,14 @@ $('#contact-list').addEventListener('change', (event) => {
 $('#chat-search').addEventListener('input', () => {
   clearTimeout(window.__chatTimer)
   window.__chatTimer = setTimeout(() => loadChats(), 250)
+})
+$('#thread-search-input').addEventListener('input', (event) => {
+  const value = event.target.value.trim()
+  clearTimeout(window.__threadSearch)
+  window.__threadSearch = setTimeout(() => {
+    state.threadQuery = value
+    loadThread()
+  }, 300)
 })
 $('#reply-text').addEventListener('input', (event) => {
   const area = event.target
