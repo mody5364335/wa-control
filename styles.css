@@ -878,3 +878,23 @@ details.adv > #readiness { padding-bottom: 14px; }
   margin: 10px 0 0; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft);
   font-size: 13px; color: var(--text-2);
 }
+
+/* ---------------------------------------------------------- weekly report */
+
+.stat-note { font-size: 11.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+.report-table { display: flex; flex-direction: column; }
+.report-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  text-align: start; border: 0; background: none; cursor: pointer;
+  padding: 10px 0; border-top: 1px solid var(--line-soft);
+}
+.report-row:first-child { border-top: 0; }
+.report-main { min-width: 0; flex: 1; }
+.report-rate {
+  flex: 0 0 auto; text-align: center; font-size: 15px; font-weight: 650; color: var(--accent);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.report-rate span { font-size: 10.5px; font-weight: 500; color: var(--muted); }
+.report-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.report-stats .stat { padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 10px; }
+.report-stats .stat-value { font-size: 22px; }
