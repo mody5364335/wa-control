@@ -33,6 +33,13 @@ import {
   messagesSearch,
   searchIndexBackfill,
   searchIndexState,
+  autoRules,
+  autoRuleCreate,
+  autoRuleUpdate,
+  autoRuleDelete,
+  autoStats,
+  chatSetAutoOff,
+  previewAutoReply,
   messageStoreSent,
   CHAT_PAGE_MAX,
   THREAD_PAGE_MAX,
@@ -72,8 +79,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.17'
-export const BUILD = '22'
+export const VERSION = '1.0.18'
+export const BUILD = '23'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -639,6 +646,29 @@ async function buildSearchIndex() {
   }
 }
 
+/* ------------------------------------------------------------- auto reply */
+
+const autoConfig = () => settingsGet().autoReply || {}
+
+app.get('/api/auto', (req, res) => {
+  res.json({ config: autoConfig(), rules: autoRules(), stats: autoStats() })
+})
+
+app.post('/api/auto/config', (req, res) => {
+  const patch = req.body || {}
+  const next = { ...autoConfig(), ...patch }
+  settingsSave({ autoReply: next })
+  res.json({ ok: true, config: next })
+})
+
+app.post('/api/auto/rules', (req, res) => res.json({ rule: autoRuleCreate(req.body || {}) }))
+app.patch('/api/auto/rules/:id', (req, res) => res.json({ rule: autoRuleUpdate(req.params.id, req.body || {}) }))
+app.delete('/api/auto/rules/:id', (req, res) => res.json(autoRuleDelete(req.params.id)))
+
+app.post('/api/auto/preview', (req, res) => {
+  res.json(previewAutoReply({ body: String(req.body?.body || '').slice(0, 500) }))
+})
+
 app.get('/api/search/messages', (req, res) => {
   res.json(
     messagesSearch({
@@ -717,6 +747,13 @@ app.post('/api/chats/:phone/send', wrap(async (req, res) => {
     replyBody: quote ? (chatMessageByWaId(replyTo)?.body || '').slice(0, 240) : null,
   })
   chatMarkRead(phone)
+  // He answered himself, so the conversation is his again: a contact the automatic reply went
+  // quiet on is re-armed by the fact that he is now typing to them.
+  try {
+    chatSetAutoOff(phone, false)
+  } catch {
+    /* the automation flag is not worth failing a send over */
+  }
   res.json({
     ok: true,
     message: {
