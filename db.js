@@ -144,6 +144,8 @@ CREATE TABLE IF NOT EXISTS messages (
   body TEXT NOT NULL DEFAULT '',
   status TEXT,
   error TEXT,
+  reply_to_id TEXT,
+  reply_body TEXT,
   sent_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -155,7 +157,8 @@ CREATE TABLE IF NOT EXISTS chat_state (
   chat_phone TEXT PRIMARY KEY,
   unread INTEGER NOT NULL DEFAULT 0,
   last_read_at TEXT,
-  archived INTEGER NOT NULL DEFAULT 0
+  archived INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0
 );
 `
 
@@ -191,7 +194,34 @@ export function openDatabase(file) {
   }
   handle.exec('PRAGMA foreign_keys = ON')
   handle.exec(SCHEMA)
+  migrateChatColumns(handle)
   return handle
+}
+
+/**
+ * A database made by an older build has the old tables, and CREATE TABLE IF NOT EXISTS leaves
+ * them exactly as they were. Adding a column is the only change so far that a running install
+ * needs, so it is done by looking rather than by a version number.
+ */
+function migrateChatColumns(conn) {
+  const add = (table, column, ddl) => {
+    let cols = []
+    try {
+      cols = conn.prepare(`PRAGMA table_info(${table})`).all()
+    } catch {
+      return
+    }
+    if (!cols.some((c) => c.name === column)) {
+      try {
+        conn.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
+      } catch (err) {
+        console.log(`[db] adding ${table}.${column} failed: ${err?.message || err}`)
+      }
+    }
+  }
+  add('messages', 'reply_to_id', 'reply_to_id TEXT')
+  add('messages', 'reply_body', 'reply_body TEXT')
+  add('chat_state', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0')
 }
 
 export function closeDatabase() {
@@ -1090,6 +1120,23 @@ const messageText = (m = {}) => {
 }
 
 /**
+ * The message this one quotes, if it quotes one. WhatsApp puts the quote in the contextInfo of
+ * whichever content the message carries, so the first one that has it wins. Only the text and
+ * the WhatsApp id are kept: the bubble shows a snippet, and the id is what lets the reply carry
+ * the quote back to WhatsApp as well.
+ */
+const quotedOf = (m = {}) => {
+  for (const value of Object.values(m)) {
+    const ctx = value?.contextInfo
+    if (ctx && ctx.stanzaId && ctx.quotedMessage) {
+      const body = messageText(ctx.quotedMessage) || `[${messageKind(ctx.quotedMessage)}]`
+      return { id: String(ctx.stanzaId), body: body.slice(0, 240) }
+    }
+  }
+  return null
+}
+
+/**
  * Read a WhatsApp message object into the one row this app stores.
  *
  * Only a one-to-one conversation with a real number is kept: a group, a broadcast list or a
@@ -1106,6 +1153,7 @@ export function messageFromBaileys(msg = {}) {
   if (!isPlausiblePhone(phone)) return null
   const body = messageText(msg.message || {})
   const kind = messageKind(msg.message || {})
+  const quoted = quotedOf(msg.message || {})
   const seconds = Number(msg.messageTimestamp) || 0
   const at = new Date((seconds || Math.floor(Date.now() / 1000)) * 1000).toISOString()
   return {
@@ -1115,6 +1163,8 @@ export function messageFromBaileys(msg = {}) {
     direction: fromMe ? 'out' : 'in',
     kind,
     body: body || (kind === 'text' ? '' : `[${kind}]`),
+    replyTo: quoted?.id || null,
+    replyBody: quoted?.body || null,
     sentAt: at,
     status: fromMe ? 'sent' : null,
   }
@@ -1125,8 +1175,8 @@ export function messagesStore(rows = []) {
   if (!rows.length) return { added: 0 }
   const ts = now()
   const stmt = db.prepare(
-    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, sent_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, reply_to_id, reply_body, sent_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const unread = db.prepare('INSERT INTO chat_state (chat_phone, unread) VALUES (?, 1) ON CONFLICT(chat_phone) DO UPDATE SET unread = unread + 1')
   let added = 0
@@ -1134,7 +1184,7 @@ export function messagesStore(rows = []) {
   try {
     for (const row of rows) {
       if (!row) continue
-      const info = stmt.run(row.waId, row.phone, row.jid || '', row.direction, row.kind || 'text', row.body || '', row.status || null, row.sentAt, ts)
+      const info = stmt.run(row.waId, row.phone, row.jid || '', row.direction, row.kind || 'text', row.body || '', row.status || null, row.replyTo || null, row.replyBody || null, row.sentAt, ts)
       if (info.changes > 0) {
         added += 1
         if (row.direction === 'in') unread.run(row.phone)
@@ -1149,12 +1199,12 @@ export function messagesStore(rows = []) {
 }
 
 /** One row for a message this app sent, so the thread shows it without waiting for an echo. */
-export function messageStoreSent({ phone, jid = '', waId, body = '', kind = 'text', sentAt = null, status = 'sent', error = null }) {
+export function messageStoreSent({ phone, jid = '', waId, body = '', kind = 'text', sentAt = null, status = 'sent', error = null, replyTo = null, replyBody = null }) {
   const at = sentAt || now()
   db.prepare(
-    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, error, sent_at, created_at)
-     VALUES (?, ?, ?, 'out', ?, ?, ?, ?, ?, ?)`,
-  ).run(String(waId || `${phone}-${at}-out`), phone, jid, kind, body, status, error, at, now())
+    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, error, reply_to_id, reply_body, sent_at, created_at)
+     VALUES (?, ?, ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(String(waId || `${phone}-${at}-out`), phone, jid, kind, body, status, error, replyTo, replyBody, at, now())
   return true
 }
 
@@ -1189,9 +1239,10 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
 
   const rows = db
     .prepare(
-      `SELECT m.chat_phone AS phone, MAX(m.sent_at) AS lastAt
-       FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone ${where}
-       GROUP BY m.chat_phone ORDER BY lastAt DESC LIMIT ? OFFSET ?`,
+      `SELECT m.chat_phone AS phone, MAX(m.sent_at) AS lastAt, IFNULL(MAX(s.pinned), 0) AS pinned
+       FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone
+       LEFT JOIN chat_state s ON s.chat_phone = m.chat_phone ${where}
+       GROUP BY m.chat_phone ORDER BY pinned DESC, lastAt DESC LIMIT ? OFFSET ?`,
     )
     .all(...params, size, offset)
   if (!rows.length) return { total, page: Number(page) || 1, limit: size, chats: [] }
@@ -1225,6 +1276,7 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
         lastDirection: last.direction || 'in',
         lastStatus: last.status || null,
         unread: unreadBy.get(r.phone) || 0,
+        pinned: !!r.pinned,
       }
     }),
   }
@@ -1244,20 +1296,37 @@ export function chatMarkRead(phone) {
   return true
 }
 
+/** Pin a conversation to the top of the list, or let it go back to its place in time order. */
+export function chatSetPin(phone, pinned) {
+  const value = pinned ? 1 : 0
+  db.prepare('INSERT INTO chat_state (chat_phone, pinned) VALUES (?, ?) ON CONFLICT(chat_phone) DO UPDATE SET pinned = ?').run(String(phone), value, value)
+  return { phone: String(phone), pinned: !!pinned }
+}
+
+/** One stored message by its WhatsApp id, for quoting it back when the reply goes out. */
+export function chatMessageByWaId(waId) {
+  if (!waId) return null
+  return db.prepare('SELECT wa_id AS waId, chat_phone AS phone, direction, kind, body FROM messages WHERE wa_id = ?').get(String(waId)) || null
+}
+
 /** One page of a thread, newest first. `before` is an ISO timestamp to page back through it. */
 export function chatMessages(phone, { limit = 60, before = null, q = '' } = {}) {
   const size = Math.min(Math.max(Number(limit) || 60, 1), THREAD_PAGE_MAX)
   const params = [String(phone)]
-  let sql = 'SELECT wa_id AS waId, direction, kind, body, status, error, sent_at AS at FROM messages WHERE chat_phone = ?'
+  let sql = `SELECT m.wa_id AS waId, m.direction, m.kind, m.body, m.status, m.error, m.sent_at AS at,
+                    m.reply_to_id AS replyTo, m.reply_body AS replyBody,
+                    q.direction AS replyDirection, q.kind AS replyKind
+             FROM messages m LEFT JOIN messages q ON q.wa_id = m.reply_to_id
+             WHERE m.chat_phone = ?`
   if (q) {
-    sql += ' AND body LIKE ?'
+    sql += ' AND m.body LIKE ?'
     params.push(`%${q}%`)
   }
   if (before) {
-    sql += ' AND sent_at < ?'
+    sql += ' AND m.sent_at < ?'
     params.push(String(before))
   }
-  sql += ' ORDER BY sent_at DESC, id DESC LIMIT ?'
+  sql += ' ORDER BY m.sent_at DESC, m.id DESC LIMIT ?'
   params.push(size)
   const rows = db.prepare(sql).all(...params)
   const total = q
@@ -1266,7 +1335,8 @@ export function chatMessages(phone, { limit = 60, before = null, q = '' } = {}) 
   const first = q
     ? null
     : db.prepare('SELECT MIN(sent_at) AS at FROM messages WHERE chat_phone = ?').get(String(phone))?.at || null
-  return { total, firstAt: first, phone: String(phone), name: chatName(String(phone)), messages: rows }
+  const pinned = !!db.prepare('SELECT pinned FROM chat_state WHERE chat_phone = ?').get(String(phone))?.pinned
+  return { total, firstAt: first, phone: String(phone), name: chatName(String(phone)), pinned, messages: rows }
 }
 
 /** Everything in one thread, oldest first, for the export. */
@@ -1274,4 +1344,4 @@ export function chatExportRows(phone) {
   return db
     .prepare('SELECT sent_at AS at, direction, kind, body, status FROM messages WHERE chat_phone = ? ORDER BY sent_at ASC, id ASC')
     .all(String(phone))
-}
+                                 }
