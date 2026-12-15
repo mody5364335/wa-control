@@ -581,3 +581,159 @@ details.adv > #readiness { padding-bottom: 14px; }
 .mark svg, .credit-mark svg, .empty-mark svg { width: 70%; height: 70%; display: block; }
 .credit-mark { background: var(--sky); color: var(--navy); }
 .empty-mark { background: var(--sky); color: var(--navy); display: grid; place-items: center; }
+
+/* =========================================================== conversations */
+
+.nav-badge {
+  margin-inline-start: auto;
+  min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 999px; background: var(--accent); color: #fff;
+  font-size: 11.5px; font-weight: 600; line-height: 20px; text-align: center;
+}
+
+.chat-card { padding: 0; overflow: hidden; }
+.chat-search { padding: 12px 14px 10px; border-bottom: 1px solid var(--line-soft); }
+.chat-search .field { background: #f4f6f8; border-color: transparent; }
+.chat-list { display: flex; flex-direction: column; }
+
+.chat-row {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 12px 14px; border: 0; background: none; text-align: start; cursor: pointer;
+  border-bottom: 1px solid var(--line-soft);
+}
+.chat-row:last-child { border-bottom: 0; }
+.chat-row:active { background: #f6f8fa; }
+.chat-row.is-unread { background: #fbfdfc; }
+.chat-row.is-unread .chat-name { font-weight: 650; }
+.chat-row.is-unread .chat-preview { color: var(--text-2); }
+
+.chat-avatar {
+  flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: #eef1f4; color: #475467; font-size: 16px; font-weight: 600;
+}
+.chat-row.is-unread .chat-avatar { background: var(--accent-soft); color: var(--accent); }
+
+.chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.chat-top { display: flex; align-items: baseline; gap: 8px; }
+.chat-name { flex: 1; min-width: 0; font-size: 15px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-time { flex: 0 0 auto; font-size: 11.5px; color: var(--faint); }
+.chat-bottom { display: flex; align-items: center; gap: 8px; }
+.chat-preview { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unread {
+  flex: 0 0 auto; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; line-height: 19px; text-align: center;
+}
+
+/* --------------------------------------------------------------- a thread */
+
+.thread-head { display: flex; align-items: center; gap: 10px; }
+.thread-who { flex: 1; min-width: 0; }
+.thread-who h1 { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-who p { font-size: 12.5px; color: var(--muted); direction: ltr; text-align: start; }
+.icon-btn {
+  flex: 0 0 auto; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); background: var(--panel); border-radius: 10px; cursor: pointer;
+}
+.icon-btn svg { width: 19px; height: 19px; fill: none; stroke: var(--text-2); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn:active { background: #f2f4f6; }
+
+.thread-note { padding: 0 4px; }
+.thread-note .thread-note, .thread-note p {
+  font-size: 12px; color: var(--muted); background: #f4f6f8; border: 1px solid var(--line-soft);
+  border-radius: 10px; padding: 8px 10px; margin: 6px 0 10px; line-height: 1.5;
+}
+
+.thread-card { padding: 6px 10px; }
+.thread {
+  display: flex; flex-direction: column; gap: 6px;
+  scrollbar-width: none;
+  max-height: min(62vh, 560px); overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 10px 2px;
+}
+.thread-more { text-align: center; padding-bottom: 4px; }
+
+.day-sep { display: flex; justify-content: center; margin: 8px 0; }
+.day-sep span { font-size: 11.5px; color: var(--muted); background: #eef1f4; border-radius: 999px; padding: 3px 10px; }
+
+.bubble-row { display: flex; }
+.bubble-row.is-mine { justify-content: flex-end; }
+.bubble-row.is-theirs { justify-content: flex-start; }
+.bubble {
+  max-width: 78%; padding: 8px 12px; border-radius: 14px;
+  font-size: 14.5px; line-height: 1.5;
+}
+.bubble-text { white-space: pre-wrap; word-break: break-word; }
+.bubble.theirs { background: #fff; border: 1px solid var(--line); border-start-start-radius: 5px; color: var(--text); }
+.bubble.mine { background: #10233f; color: #f4f7fb; border-start-end-radius: 5px; }
+.bubble.failed { background: var(--danger-soft); color: var(--danger); border: 1px solid #f3c6c2; }
+.bubble-meta { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 3px; }
+.bubble-time { font-size: 10.5px; opacity: .68; direction: ltr; }
+.tick { font-size: 10.5px; opacity: .75; }
+.tick.read { color: #7fd4a8; opacity: 1; }
+
+.composer {
+  position: sticky; bottom: 0; display: flex; align-items: flex-end; gap: 8px;
+  padding: 10px 0 calc(10px + var(--safe-b)); background: linear-gradient(to top, var(--bg) 72%, rgba(247,248,249,0));
+}
+.composer-input {
+  flex: 1; resize: none; min-height: 42px; max-height: 120px;
+  padding: 10px 14px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--panel); font-size: 14.5px; line-height: 1.4; outline: none;
+}
+.composer-input:focus { border-color: var(--line-strong); }
+.composer-send {
+  flex: 0 0 auto; width: 44px; height: 44px; border-radius: 50%; border: 0; cursor: pointer;
+  background: var(--accent); display: flex; align-items: center; justify-content: center;
+}
+.composer-send svg { width: 20px; height: 20px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linejoin: round; }
+.composer-send:disabled { background: #cfd6dd; cursor: default; }
+.composer-send.is-busy { opacity: .6; }
+
+.tabbar .tab { position: relative; }
+.tab-badge {
+  position: absolute; top: 2px; inset-inline-end: 50%;
+  transform: translateX(50%);
+  min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px;
+  background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; line-height: 17px; text-align: center;
+}
+
+.thread::-webkit-scrollbar, .picker::-webkit-scrollbar, .chat-list::-webkit-scrollbar { display: none; }
+.thread-note {
+  font-size: 11.5px; color: var(--muted); background: #f5f7f9; border-radius: 9px;
+  padding: 7px 10px; margin: 2px 0 8px; line-height: 1.5;
+}
+
+/* ================================================================ credits */
+
+.credit-card { display: flex; flex-direction: column; gap: 14px; }
+.credit-top { display: flex; align-items: center; gap: 12px; }
+.credit-id { display: flex; flex-direction: column; gap: 1px; }
+.credit-id .credit-app { font-size: 16px; font-weight: 680; letter-spacing: -.2px; }
+.credit-id .credit-company { font-size: 10.5px; letter-spacing: 1.8px; text-transform: uppercase; color: var(--faint); }
+.credit-who { display: flex; flex-direction: column; gap: 2px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.credit-who .credit-eyebrow { font-size: 10.5px; letter-spacing: .4px; color: var(--faint); }
+.credit-who .credit-name { font-size: 15.5px; font-weight: 650; letter-spacing: -.1px; }
+.credit-who .credit-ar { font-size: 13px; color: var(--text-2); }
+.credit-links { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.credit-card .credit-phone { margin: 0; font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; letter-spacing: .2px; }
+.credit-card .credit-ig {
+  margin: 0; padding: 0; border: 0; font-size: 12.5px; font-weight: 500; color: var(--muted);
+  text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px;
+}
+.credit-card .credit-meta { margin: 0; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.credit-card .credit-mark { width: 44px; height: 44px; border-radius: 12px; }
+
+/* ------------------------------------------------------------------ stats */
+
+.stat {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 4px;
+  min-height: 86px; text-align: start;
+}
+.stat-label { font-size: 12px; color: var(--muted); letter-spacing: .1px; }
+.stat-value { font-size: 24px; font-weight: 650; letter-spacing: -.5px; line-height: 1.15; }
+.stat-sub { font-size: 11.5px; color: var(--faint); min-height: 16px; line-height: 1.3; }
+
+.tab-badge { top: 4px; inset-inline-end: calc(50% - 18px); transform: none; }
+
+.stat-label, .stat-value, .stat-sub { text-align: right; direction: rtl; unicode-bidi: isolate; }
