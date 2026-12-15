@@ -879,6 +879,8 @@ const DEFAULT_SETTINGS = {
   maxPerDay: 500,
   // Pull the contacts WhatsApp knows for this number when the account opens.
   syncContacts: true,
+  // The app lock is off until he sets a PIN. The PIN is stored as a salted hash, never as text.
+  lock: { enabled: false, offered: false, pinHash: '', pinSalt: '', idleMinutes: 5 },
   // The automatic reply is off until he sets it up and switches it on himself.
   autoReply: {
     enabled: false,
