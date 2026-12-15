@@ -80,8 +80,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.23'
-export const BUILD = '30'
+export const VERSION = '1.0.24'
+export const BUILD = '31'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -1000,6 +1000,72 @@ app.delete('/api/templates/:id', (req, res) => res.json({ deleted: templateDelet
 
 app.get('/api/settings', (req, res) => res.json({ settings: settingsGet(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } }))
 app.post('/api/settings', (req, res) => res.json({ settings: settingsSave(req.body || {}) }))
+
+/* -------------------------------------------------------------------- lock */
+
+/**
+ * The lock guards the screen, not the database: the file on the device is still readable by anyone
+ * holding the device, so this is about a borrowed phone showing no chats, and nothing more.
+ */
+function pinDigest(pin, salt) {
+  return crypto.pbkdf2Sync(String(pin), salt, 120000, 32, 'sha256').toString('hex')
+}
+
+function lockState() {
+  const l = settingsGet().lock || {}
+  return { enabled: !!(l.enabled && l.pinHash), hasPin: !!l.pinHash, offered: !!l.offered, idleMinutes: Number(l.idleMinutes) || 5 }
+}
+
+function pinMatches(pin, lock) {
+  if (!lock?.pinHash || !lock?.pinSalt) return false
+  const given = Buffer.from(pinDigest(pin, lock.pinSalt), 'hex')
+  const stored = Buffer.from(lock.pinHash, 'hex')
+  return given.length === stored.length && crypto.timingSafeEqual(given, stored)
+}
+
+const PIN_SHAPE = /^\d{4,6}$/
+
+app.get('/api/lock', (req, res) => res.json(lockState()))
+
+app.post('/api/lock/verify', (req, res) => {
+  const lock = settingsGet().lock || {}
+  const pin = String(req.body?.pin || '')
+  if (!pinMatches(pin, lock)) return res.status(403).json({ ok: false, error: 'الرقم غلط.' })
+  res.json({ ok: true })
+})
+
+/** Setting or changing the PIN. Changing one he already set needs the old PIN. */
+app.post('/api/lock/set', (req, res) => {
+  const lock = settingsGet().lock || {}
+  const pin = String(req.body?.pin || '')
+  const currentPin = String(req.body?.currentPin || '')
+  if (!PIN_SHAPE.test(pin)) return res.status(400).json({ error: 'الرقم السري من 4 لـ 6 أرقام.' })
+  if (lock.pinHash && !pinMatches(currentPin, lock)) return res.status(403).json({ error: 'الرقم الحالي غلط.' })
+  const salt = crypto.randomBytes(16).toString('hex')
+  settingsSave({ lock: { enabled: true, offered: true, pinHash: pinDigest(pin, salt), pinSalt: salt, idleMinutes: Number(lock.idleMinutes) || 5 } })
+  res.json(lockState())
+})
+
+app.post('/api/lock/off', (req, res) => {
+  const lock = settingsGet().lock || {}
+  if (!pinMatches(String(req.body?.pin || ''), lock)) return res.status(403).json({ error: 'الرقم غلط.' })
+  settingsSave({ lock: { enabled: false, offered: true, pinHash: '', pinSalt: '', idleMinutes: Number(lock.idleMinutes) || 5 } })
+  res.json(lockState())
+})
+
+/** He saw the first-run screen and said not now. It does not come back on its own. */
+app.post('/api/lock/skip', (req, res) => {
+  const lock = settingsGet().lock || {}
+  settingsSave({ lock: { ...lock, offered: true } })
+  res.json(lockState())
+})
+
+app.post('/api/lock/idle', (req, res) => {
+  const lock = settingsGet().lock || {}
+  const idleMinutes = Math.max(0, Math.min(60, Number(req.body?.idleMinutes ?? 5) || 0))
+  settingsSave({ lock: { ...lock, idleMinutes } })
+  res.json(lockState())
+})
 
 /* ---------------------------------------------------------------- preview */
 
