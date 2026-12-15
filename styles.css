@@ -873,3 +873,8 @@ details.adv > #readiness { padding-bottom: 14px; }
   .list > .item.is-contact .item-actions { flex: 0 0 100%; justify-content: flex-end; margin: 0; padding: 0; }
   .list > .item.is-contact .item-actions button { padding: 6px 10px; }
 }
+.camp-replies {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: 10px 0 0; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft);
+  font-size: 13px; color: var(--text-2);
+}
