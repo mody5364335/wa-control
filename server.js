@@ -23,6 +23,14 @@ import {
   contactDeleteMany,
   contactIds,
   CONTACTS_PAGE_MAX,
+  chatList,
+  chatMessages,
+  chatMarkRead,
+  chatUnreadTotal,
+  chatExportRows,
+  messageStoreSent,
+  CHAT_PAGE_MAX,
+  THREAD_PAGE_MAX,
   invalidWhatsAppContacts,
   purgeInvalidWhatsAppContacts,
   duplicates,
@@ -59,8 +67,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.12'
-export const BUILD = '13'
+export const VERSION = '1.0.13'
+export const BUILD = '16'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -573,6 +581,69 @@ app.post('/api/contacts/purge-invalid', (req, res) => res.json(purgeInvalidWhats
 app.get('/api/contacts/export', wrap(async (req, res) => {
   const rows = contactsAll(exportFilters(req))
   await sendTable(res, { filename: `contacts-${Date.now()}`, columns: CONTACT_COLUMNS, rows, format: String(req.query.format || 'csv').toLowerCase() })
+}))
+
+/* ------------------------------------------------------------ conversations */
+
+app.get('/api/chats', (req, res) => {
+  res.json(
+    chatList({
+      q: req.query.q || '',
+      limit: Math.min(Number(req.query.limit) || 40, CHAT_PAGE_MAX),
+      page: Number(req.query.page) || 1,
+    }),
+  )
+})
+
+app.get('/api/chats/unread', (req, res) => res.json({ unread: chatUnreadTotal() }))
+
+/** What is actually stored, so the screen can say where a thread starts instead of guessing. */
+app.get('/api/chats/state', (req, res) => res.json(wa.chatIngestState()))
+
+app.get('/api/chats/:phone/messages', (req, res) => {
+  const phone = String(req.params.phone || '').replace(/\D/g, '')
+  if (!phone) return res.status(400).json({ error: 'رقم مش مظبوط.' })
+  res.json(chatMessages(phone, { limit: Math.min(Number(req.query.limit) || 60, THREAD_PAGE_MAX), before: req.query.before || null }))
+})
+
+app.post('/api/chats/:phone/read', (req, res) => {
+  const phone = String(req.params.phone || '').replace(/\D/g, '')
+  chatMarkRead(phone)
+  res.json({ ok: true, unread: chatUnreadTotal() })
+})
+
+/** A reply goes through the same send path as everything else in the app. */
+app.post('/api/chats/:phone/send', wrap(async (req, res) => {
+  const phone = String(req.params.phone || '').replace(/\D/g, '')
+  const text = String(req.body?.text || '').trim()
+  if (!phone) throw Object.assign(new Error('رقم مش مظبوط.'), { statusCode: 400 })
+  if (!text) throw Object.assign(new Error('اكتب رسالة الأول.'), { statusCode: 400 })
+  const sentAt = new Date().toISOString()
+  let result = null
+  try {
+    const out = await wa.sendOne({ to: phone, text })
+    result = out.result
+  } catch (err) {
+    messageStoreSent({ phone, waId: `local-${phone}-${Date.now()}`, body: text, sentAt, status: 'failed', error: String(err?.message || err) })
+    throw err
+  }
+  const waId = result?.key?.id || `local-${phone}-${Date.now()}`
+  messageStoreSent({ phone, jid: result?.key?.remoteJid || '', waId, body: text, sentAt, status: 'sent' })
+  chatMarkRead(phone)
+  res.json({ ok: true, message: { waId, phone, direction: 'out', kind: 'text', body: text, status: 'sent', at: sentAt } })
+}))
+
+app.get('/api/chats/:phone/export', wrap(async (req, res) => {
+  const phone = String(req.params.phone || '').replace(/\D/g, '')
+  const rows = chatExportRows(phone)
+  const columns = [
+    ['الوقت', (r) => r.at],
+    ['الاتجاه', (r) => (r.direction === 'out' ? 'صادر' : 'وارد')],
+    ['النوع', (r) => r.kind],
+    ['النص', (r) => r.body],
+    ['الحالة', (r) => r.status || ''],
+  ]
+  await sendTable(res, { filename: `chat-${phone}-${Date.now()}`, columns, rows, format: String(req.query.format || 'csv').toLowerCase() })
 }))
 
 app.get('/api/contacts/:id', (req, res) => {
