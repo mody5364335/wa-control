@@ -67,8 +67,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.13'
-export const BUILD = '16'
+export const VERSION = '1.0.14'
+export const BUILD = '18'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -603,7 +603,13 @@ app.get('/api/chats/state', (req, res) => res.json(wa.chatIngestState()))
 app.get('/api/chats/:phone/messages', (req, res) => {
   const phone = String(req.params.phone || '').replace(/\D/g, '')
   if (!phone) return res.status(400).json({ error: 'رقم مش مظبوط.' })
-  res.json(chatMessages(phone, { limit: Math.min(Number(req.query.limit) || 60, THREAD_PAGE_MAX), before: req.query.before || null }))
+  res.json(
+    chatMessages(phone, {
+      limit: Math.min(Number(req.query.limit) || 60, THREAD_PAGE_MAX),
+      before: req.query.before || null,
+      q: String(req.query.q || '').trim().slice(0, 80),
+    }),
+  )
 })
 
 app.post('/api/chats/:phone/read', (req, res) => {
