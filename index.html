@@ -147,10 +147,17 @@
             <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
           </button>
           <div class="thread-who"><h1 id="thread-name">—</h1><p id="thread-sub">—</p></div>
+          <button class="icon-btn" data-act="thread-search" aria-label="بحث في المحادثة">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
+          </button>
           <button class="icon-btn" data-act="thread-export" aria-label="تصدير">
             <svg viewBox="0 0 24 24"><path d="M12 4v10M8 11l4 4 4-4"/><path d="M5 19h14"/></svg>
           </button>
         </header>
+        <div id="thread-search-row" class="thread-search" hidden>
+          <input id="thread-search-input" class="field" placeholder="ابحث في المحادثة" inputmode="search" />
+          <button class="btn btn-ghost btn-sm" data-act="thread-search-clear">مسح</button>
+        </div>
         <div id="thread-note"></div>
         <div class="card thread-card">
           <div id="thread-messages" class="thread"></div>
@@ -211,8 +218,8 @@
           <div><h1>المجموعات</h1><p>تقسيم الأرقام، ومجموعات VIP للإرسال السريع.</p></div>
         </header>
         <div class="card">
-          <div class="row">
-            <input id="new-group-name" class="field" placeholder="اسم مجموعة جديدة" />
+          <input id="new-group-name" class="field" placeholder="اسم مجموعة جديدة" />
+          <div class="row row-between" style="margin-top:10px">
             <label class="check"><input type="checkbox" id="new-group-vip" /> VIP</label>
             <button class="btn btn-primary" data-act="create-group">إنشاء</button>
           </div>
@@ -288,12 +295,14 @@
           </div>
 
           <div id="picker-block">
-            <div class="row">
-              <input id="contact-search" class="field" placeholder="ابحث بالاسم أو الرقم" inputmode="search" />
-              <button class="btn btn-quiet btn-sm" data-act="select-all">تحديد الكل</button>
-              <button class="btn btn-quiet btn-sm" data-act="select-none">مسح</button>
+            <input id="contact-search" class="field" placeholder="ابحث بالاسم أو الرقم" inputmode="search" />
+            <div class="picker-tools">
+              <div class="row-tight">
+                <button class="btn btn-quiet btn-sm" data-act="select-all">تحديد الكل</button>
+                <button class="btn btn-quiet btn-sm" data-act="select-none">مسح</button>
+              </div>
+              <div class="picker-count" id="picker-count">مفيش حد محدد</div>
             </div>
-            <div class="picker-count" id="picker-count">مفيش حد محدد</div>
             <div class="list picker" id="contact-list"></div>
             <p class="hint" id="dnc-note"></p>
           </div>
