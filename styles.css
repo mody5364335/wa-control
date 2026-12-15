@@ -699,6 +699,9 @@ details.adv > #readiness { padding-bottom: 14px; }
 @media (max-width: 899px) {
   .composer-wrap { bottom: calc(56px + var(--safe-b)); }
 }
+/* The composer floats over the bottom of the thread, so the list keeps room for it: at full scroll
+   the newest message has to clear the composer instead of running under it. */
+.thread { padding-bottom: 64px; }
 .composer {
   display: flex; align-items: flex-end; gap: 8px;
   padding: 10px 0 calc(10px + var(--safe-b)); background: linear-gradient(to top, var(--bg) 72%, rgba(247,248,249,0));
