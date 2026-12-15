@@ -39,6 +39,8 @@ const state = {
   threadTotal: 0,
   threadSending: false,
   threadQuery: '',
+  threadPinned: false,
+  replyTo: null,
   statusImage: null,
   isMobile: false,
 }
@@ -525,10 +527,14 @@ function renderChats() {
   }
   el.innerHTML = rows
     .map(
-      (c) => `<button class="chat-row${c.unread ? ' is-unread' : ''}" data-act="chat-open" data-phone="${esc(c.phone)}" data-name="${esc(c.name || '')}">
+      (c) => `<button class="chat-row${c.unread ? ' is-unread' : ''}${c.pinned ? ' is-pinned' : ''}" data-act="chat-open" data-phone="${esc(c.phone)}" data-name="${esc(c.name || '')}">
         <span class="chat-avatar">${esc(avatarText(c))}</span>
         <span class="chat-main">
-          <span class="chat-top"><span class="chat-name">${esc(chatTitle(c))}</span><span class="chat-time">${esc(chatStamp(c.lastAt))}</span></span>
+          <span class="chat-top"><span class="chat-name">${
+            c.pinned
+              ? '<span class="chat-pin" aria-label="مثبتة"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2h-5v5l-1 2-1-2v-5H5v-2l3-3z"/></svg></span>'
+              : ''
+          }${esc(chatTitle(c))}</span><span class="chat-time">${esc(chatStamp(c.lastAt))}</span></span>
           <span class="chat-bottom"><span class="chat-preview">${esc(previewText(c))}</span>${
             c.unread ? `<span class="unread">${num(c.unread)}</span>` : ''
           }</span>
@@ -564,6 +570,8 @@ async function openThread(phone, name = '') {
   state.threadFirstAt = null
   state.threadTotal = 0
   state.threadQuery = ''
+  state.replyTo = null
+  renderReplyQuote()
   if ($('#thread-search-row')) $('#thread-search-row').hidden = true
   if ($('#thread-search-input')) $('#thread-search-input').value = ''
   switchView('thread')
@@ -579,7 +587,9 @@ async function loadThread({ before = null, keep = false } = {}) {
     state.threadName = data.name || state.threadName
     state.threadTotal = data.total
     state.threadFirstAt = data.firstAt
+    state.threadPinned = !!data.pinned
     state.threadMessages = keep ? [...data.messages, ...state.threadMessages] : data.messages
+    renderThreadPin()
     renderThread()
     if (!before) {
       const box = $('#thread-messages')
@@ -596,6 +606,10 @@ function renderThread() {
   if (!box) return
   $('#thread-name').textContent = state.threadName || (phone ? `+${phone}` : '—')
   $('#thread-sub').textContent = phone ? `+${phone}` : '—'
+  // On a phone the view heading is hidden and the bar shows the view name, so the thread puts the
+  // person's name up there instead: it is the one screen where who you are talking to is the point.
+  const title = $('#mobile-title')
+  if (title && state.threadName) title.textContent = state.threadName
   const rows = state.threadMessages || []
   if (!rows.length) {
     box.innerHTML = '<div class="empty">مفيش رسائل محفوظة في المحادثة دي.</div>'
@@ -611,10 +625,17 @@ function renderThread() {
         const text = m.body || KIND_LABEL[m.kind] || ''
         const shown = state.threadQuery ? highlight(text, state.threadQuery) : esc(text)
         const tick = mine ? `<span class="tick ${m.status || ''}" title="${esc(m.status || '')}">${m.status === 'read' ? '✓✓' : m.status === 'delivered' ? '✓✓' : m.status === 'failed' ? '!' : '✓'}</span>` : ''
+        const quote = m.replyTo
+          ? `<div class="bubble-quote">
+               <span class="bubble-quote-who">${esc(m.replyDirection === 'out' ? 'أنت' : m.replyDirection === 'in' ? state.threadName || 'هو' : 'رسالة')}</span>
+               <span class="bubble-quote-text">${esc(m.replyBody || '')}</span>
+             </div>`
+          : ''
         return `${sep}<div class="bubble-row ${mine ? 'is-mine' : 'is-theirs'}">
           <div class="bubble ${mine ? 'mine' : 'theirs'}${m.status === 'failed' ? ' failed' : ''}">
+            ${quote}
             <div class="bubble-text">${shown}</div>
-            <div class="bubble-meta"><span class="bubble-time">${pad2(new Date(m.at).getHours())}:${pad2(new Date(m.at).getMinutes())}</span>${tick}</div>
+            <div class="bubble-meta"><button class="bubble-reply" data-act="reply-to" data-wa="${esc(m.waId)}" aria-label="رد على الرسالة"><svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6v1"/></svg></button><span class="bubble-time">${pad2(new Date(m.at).getHours())}:${pad2(new Date(m.at).getMinutes())}</span>${tick}</div>
           </div>
         </div>`
       })
@@ -650,6 +671,28 @@ function renderReplyState() {
   btn.classList.toggle('is-busy', state.threadSending)
 }
 
+/** The strip above the composer that says which message the next send will quote. */
+function renderReplyQuote() {
+  const box = $('#reply-quote')
+  if (!box) return
+  const quote = state.replyTo
+  box.hidden = !quote
+  if (!quote) return
+  const text = $('#reply-quote-text')
+  if (text) text.textContent = quote.body || 'رسالة'
+  const area = $('#reply-text')
+  if (area) area.focus()
+}
+
+function renderThreadPin() {
+  const btn = $('#thread-pin')
+  if (!btn) return
+  btn.classList.toggle('is-on', !!state.threadPinned)
+  btn.setAttribute('aria-pressed', state.threadPinned ? 'true' : 'false')
+  btn.setAttribute('aria-label', state.threadPinned ? 'إلغاء تثبيت المحادثة' : 'تثبيت المحادثة')
+  btn.title = state.threadPinned ? 'إلغاء التثبيت' : 'تثبيت فوق'
+}
+
 async function sendReply() {
   const area = $('#reply-text')
   const text = (area?.value || '').trim()
@@ -657,10 +700,13 @@ async function sendReply() {
   state.threadSending = true
   renderReplyState()
   try {
-    const data = await api(`/api/chats/${state.threadPhone}/send`, { method: 'POST', body: { text } })
+    const replyTo = state.replyTo?.waId || null
+    const data = await api(`/api/chats/${state.threadPhone}/send`, { method: 'POST', body: { text, replyTo } })
     area.value = ''
     state.threadMessages = [data.message, ...state.threadMessages]
     state.threadTotal += 1
+    state.replyTo = null
+    renderReplyQuote()
     renderThread()
     const box = $('#thread-messages')
     if (box) box.scrollTop = box.scrollHeight
@@ -2135,6 +2181,29 @@ document.addEventListener('click', async (event) => {
     }
     if (act === 'reply-send') {
       return sendReply()
+    }
+    if (act === 'reply-to') {
+      const target = (state.threadMessages || []).find((m) => m.waId === el.dataset.wa)
+      if (!target) return
+      state.replyTo = { waId: target.waId, body: target.body || '' }
+      return renderReplyQuote()
+    }
+    if (act === 'reply-cancel') {
+      state.replyTo = null
+      return renderReplyQuote()
+    }
+    if (act === 'thread-pin') {
+      if (!state.threadPhone) return
+      const next = !state.threadPinned
+      try {
+        await api(`/api/chats/${state.threadPhone}/pin`, { method: 'POST', body: { pinned: next } })
+        state.threadPinned = next
+        renderThreadPin()
+        toast(next ? 'المحادثة اتثبتت فوق.' : 'المحادثة رجعت لترتيبها.')
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
     }
     if (act === 'select-none') {
       state.selected.clear()
