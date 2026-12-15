@@ -47,6 +47,7 @@ const state = {
   searchResults: [],
   searchTotal: 0,
   searchPage: 1,
+  auto: null,
   statusImage: null,
   isMobile: false,
 }
@@ -203,6 +204,7 @@ const TITLES = {
   dashboard: 'لوحة التحكم',
   chats: 'المحادثات',
   search: 'البحث في الرسائل',
+  auto: 'الرد التلقائي',
   thread: 'محادثة',
   contacts: 'جهات الاتصال',
   groups: 'المجموعات',
@@ -231,6 +233,7 @@ function renderView(view) {
   if (view === 'dashboard') return loadDashboard()
   if (view === 'chats') return loadChats()
   if (view === 'search') return openSearchView()
+  if (view === 'auto') return loadAutoView()
   if (view === 'thread') return renderThread()
   if (view === 'contacts') return loadContacts()
   if (view === 'groups') return loadGroupsView()
@@ -640,6 +643,65 @@ function renderSearch() {
     rows.length < state.searchTotal
       ? `<button class="btn btn-ghost btn-sm" data-act="search-more">حمّل 30 كمان</button><span class="hint">عرض ${num(rows.length)} من ${num(state.searchTotal)}</span>`
       : ''
+}
+
+async function loadAutoView() {
+  try {
+    const data = await api('/api/auto')
+    state.auto = data
+    renderAutoView()
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderAutoView() {
+  const data = state.auto || { config: {}, rules: [], stats: {} }
+  const config = data.config || {}
+  const rules = data.rules || []
+  const stats = data.stats || {}
+  const on = !!config.enabled
+  $('#auto-enabled').checked = on
+  $('#auto-state').textContent = on ? 'شغال' : 'مقفول'
+  $('#auto-state').className = on ? 'hint auto-on' : 'hint'
+  $('#auto-use-hours').checked = !!config.useHours
+  $('#auto-from').value = config.openFrom || '09:00'
+  $('#auto-to').value = config.openTo || '23:00'
+  $('#auto-closed').value = config.closedReply || ''
+  $('#auto-count').textContent = rules.length ? `${num(rules.length)} كلمة` : 'مفيش كلمات'
+  $('#auto-sub').textContent = stats.total
+    ? `ردّ على ${num(stats.people)} رقم، ${num(stats.week)} رد في آخر أسبوع.`
+    : 'لسه مردّش على حد.'
+  const box = $('#auto-rules')
+  if (!rules.length) {
+    box.innerHTML =
+      '<div class="empty"><div class="empty-title">مفيش كلمات لسه</div><div class="empty-hint">ضيف كلمة وردّها تحت. أول ما تشغل الرد التلقائي، أي رسالة فيها الكلمة دي هتاخد الرد.</div></div>'
+    return
+  }
+  box.innerHTML = rules
+    .map(
+      (r) => `<div class="auto-rule${r.enabled ? '' : ' is-off'}">
+        <div class="auto-rule-main">
+          <div class="auto-rule-word">${esc(r.keyword)}</div>
+          <div class="auto-rule-reply">${esc(r.reply)}</div>
+        </div>
+        <div class="row-tight">
+          <button class="btn btn-ghost btn-sm" data-act="auto-toggle" data-id="${r.id}">${r.enabled ? 'إيقاف' : 'تشغيل'}</button>
+          <button class="btn btn-ghost btn-sm" data-act="auto-delete" data-id="${r.id}">حذف</button>
+        </div>
+      </div>`,
+    )
+    .join('')
+}
+
+async function autoConfig(patch) {
+  try {
+    const data = await api('/api/auto/config', { method: 'POST', body: patch })
+    state.auto = { ...(state.auto || {}), config: data.config }
+    renderAutoView()
+  } catch (err) {
+    toast(err.message, 'err')
+  }
 }
 
 async function openThread(phone, name = '') {
@@ -2261,6 +2323,54 @@ document.addEventListener('click', async (event) => {
     if (act === 'reply-send') {
       return sendReply()
     }
+    if (act === 'auto-add') {
+      const keyword = ($('#auto-keyword')?.value || '').trim()
+      const reply = ($('#auto-reply')?.value || '').trim()
+      if (!keyword || !reply) return toast('اكتب الكلمة والرد.', 'err')
+      try {
+        await api('/api/auto/rules', { method: 'POST', body: { keyword, reply } })
+        $('#auto-keyword').value = ''
+        $('#auto-reply').value = ''
+        await loadAutoView()
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
+    if (act === 'auto-toggle' || act === 'auto-delete') {
+      const rule = (state.auto?.rules || []).find((r) => r.id === id)
+      if (!rule) return
+      try {
+        if (act === 'auto-delete') await api(`/api/auto/rules/${id}`, { method: 'DELETE' })
+        else await api(`/api/auto/rules/${id}`, { method: 'PATCH', body: { enabled: !rule.enabled } })
+        await loadAutoView()
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
+    if (act === 'auto-save') {
+      return autoConfig({
+        useHours: $('#auto-use-hours').checked,
+        openFrom: $('#auto-from').value.trim(),
+        openTo: $('#auto-to').value.trim(),
+        closedReply: $('#auto-closed').value.trim(),
+      })
+    }
+    if (act === 'auto-test') {
+      const body = ($('#auto-test')?.value || '').trim()
+      if (!body) return toast('اكتب رسالة تجربها.', 'err')
+      try {
+        const out = await api('/api/auto/preview', { method: 'POST', body: { body } })
+        $('#auto-test-out').innerHTML =
+          out.action === 'reply'
+            ? `<div class="auto-test-out"><span class="pill pill-ok">هيرد</span><div class="auto-test-body">${esc(out.reply)}</div></div>`
+            : `<div class="auto-test-out"><span class="pill pill-off">مش هيرد</span><div class="auto-test-body">${esc(out.note || '')}</div></div>`
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
     if (act === 'search-open') {
       return switchView('search')
     }
@@ -2496,6 +2606,7 @@ $('#thread-search-input').addEventListener('input', (event) => {
     loadThread()
   }, 300)
 })
+$('#auto-enabled').addEventListener('change', (event) => autoConfig({ enabled: event.target.checked }))
 $('#m-search').addEventListener('input', (event) => {
   const value = event.target.value.trim()
   clearTimeout(window.__msgSearch)
