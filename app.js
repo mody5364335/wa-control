@@ -28,6 +28,16 @@ const state = {
   editingTemplate: null,
   editingContact: null,
   selContacts: new Set(),
+  chats: [],
+  chatTotal: 0,
+  chatPage: 0,
+  chatQuery: '',
+  threadPhone: null,
+  threadName: '',
+  threadMessages: [],
+  threadFirstAt: null,
+  threadTotal: 0,
+  threadSending: false,
   statusImage: null,
   isMobile: false,
 }
@@ -182,6 +192,8 @@ function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false
 
 const TITLES = {
   dashboard: 'لوحة التحكم',
+  chats: 'المحادثات',
+  thread: 'محادثة',
   contacts: 'جهات الاتصال',
   groups: 'المجموعات',
   templates: 'القوالب',
@@ -207,6 +219,8 @@ function switchView(view) {
 function renderView(view) {
   if (view === 'none') return renderNoAccount()
   if (view === 'dashboard') return loadDashboard()
+  if (view === 'chats') return loadChats()
+  if (view === 'thread') return renderThread()
   if (view === 'contacts') return loadContacts()
   if (view === 'groups') return loadGroupsView()
   if (view === 'templates') return renderTemplates()
@@ -432,6 +446,213 @@ async function loadDashboard() {
   }
 }
 
+/* ----------------------------------------------------------- conversations */
+
+const WEEKDAYS = ['الأحد', 'الاتنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت']
+
+const isSameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+
+/** The time as a chat list shows it: a clock today, a weekday this week, a date after that. */
+function chatStamp(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const now = new Date()
+  if (isSameDay(d, now)) return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  const days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000)
+  if (days === 1) return 'امبارح'
+  if (days > 1 && days < 7) return WEEKDAYS[d.getDay()]
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`
+}
+
+function dayLabel(iso) {
+  const d = new Date(iso)
+  const now = new Date()
+  if (isSameDay(d, now)) return 'النهاردة'
+  const days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000)
+  if (days === 1) return 'امبارح'
+  if (days > 1 && days < 7) return WEEKDAYS[d.getDay()]
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`
+}
+
+const chatTitle = (chat) => chat.name || `+${chat.phone}`
+const avatarText = (chat) => {
+  const name = (chat.name || '').trim()
+  if (name) return name.slice(0, 1)
+  return chat.phone.slice(-2)
+}
+
+const KIND_LABEL = { image: 'صورة', video: 'فيديو', audio: 'رسالة صوتية', document: 'ملف', sticker: 'ملصق', location: 'موقع', contact: 'جهة اتصال', other: 'مرفق' }
+const previewText = (chat) => {
+  const body = (chat.lastBody || '').trim()
+  const text = body || KIND_LABEL[chat.lastKind] || ''
+  return chat.lastDirection === 'out' ? `أنت: ${text}` : text
+}
+
+async function loadChats({ append = false } = {}) {
+  const q = ($('#chat-search').value || '').trim()
+  const page = append ? (state.chatPage || 1) + 1 : 1
+  try {
+    const data = await api(`/api/chats?limit=40&page=${page}&q=${encodeURIComponent(q)}`)
+    state.chats = append ? [...state.chats, ...data.chats] : data.chats
+    state.chatTotal = data.total
+    state.chatPage = page
+    renderChats()
+    refreshChatBadge()
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderChats() {
+  const rows = state.chats || []
+  const el = $('#chat-list')
+  if (!rows.length) {
+    el.innerHTML = `<div class="empty">${
+      ($('#chat-search').value || '').trim() ? 'مفيش محادثة بالاسم أو الرقم ده.' : 'لسه مفيش محادثات. أول رسالة توصل أو تتبعت هتظهر هنا.'
+    }</div>`
+    $('#chat-more').innerHTML = ''
+    $('#chats-sub').textContent = '—'
+    return
+  }
+  el.innerHTML = rows
+    .map(
+      (c) => `<button class="chat-row${c.unread ? ' is-unread' : ''}" data-act="chat-open" data-phone="${esc(c.phone)}" data-name="${esc(c.name || '')}">
+        <span class="chat-avatar">${esc(avatarText(c))}</span>
+        <span class="chat-main">
+          <span class="chat-top"><span class="chat-name">${esc(chatTitle(c))}</span><span class="chat-time">${esc(chatStamp(c.lastAt))}</span></span>
+          <span class="chat-bottom"><span class="chat-preview">${esc(previewText(c))}</span>${
+            c.unread ? `<span class="unread">${num(c.unread)}</span>` : ''
+          }</span>
+        </span>
+      </button>`,
+    )
+    .join('')
+  $('#chats-sub').textContent = `${count(state.chatTotal, 'محادثة محفوظة', 'محادثتان محفوظتان', 'محادثات محفوظة')} على الجهاز ده.`
+  $('#chat-more').innerHTML =
+    rows.length < state.chatTotal
+      ? `<button class="btn btn-ghost btn-sm" data-act="chat-more">حمّل ${num(Math.min(40, state.chatTotal - rows.length))} كمان</button><span class="hint">عرض ${num(rows.length)} من ${num(state.chatTotal)}</span>`
+      : ''
+}
+
+async function refreshChatBadge() {
+  try {
+    const { unread } = await api('/api/chats/unread')
+    for (const id of ['#chat-badge', '#chat-tab-badge']) {
+      const badge = $(id)
+      if (!badge) continue
+      badge.textContent = unread > 99 ? '99+' : String(unread || '')
+      badge.hidden = !unread
+    }
+  } catch {
+    /* the badge is decoration; a failure here must not surface */
+  }
+}
+
+async function openThread(phone, name = '') {
+  state.threadPhone = String(phone)
+  state.threadName = name
+  state.threadMessages = []
+  state.threadFirstAt = null
+  state.threadTotal = 0
+  switchView('thread')
+  await loadThread()
+  api(`/api/chats/${state.threadPhone}/read`, { method: 'POST' }).then(() => refreshChatBadge()).catch(() => {})
+}
+
+async function loadThread({ before = null, keep = false } = {}) {
+  if (!state.threadPhone) return
+  try {
+    const data = await api(`/api/chats/${state.threadPhone}/messages?limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}`)
+    state.threadName = data.name || state.threadName
+    state.threadTotal = data.total
+    state.threadFirstAt = data.firstAt
+    state.threadMessages = keep ? [...data.messages, ...state.threadMessages] : data.messages
+    renderThread()
+    if (!before) {
+      const box = $('#thread-messages')
+      if (box) box.scrollTop = box.scrollHeight
+    }
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderThread() {
+  const phone = state.threadPhone
+  const box = $('#thread-messages')
+  if (!box) return
+  $('#thread-name').textContent = state.threadName || (phone ? `+${phone}` : '—')
+  $('#thread-sub').textContent = phone ? `+${phone}` : '—'
+  const rows = state.threadMessages || []
+  if (!rows.length) {
+    box.innerHTML = '<div class="empty">مفيش رسائل محفوظة في المحادثة دي.</div>'
+  } else {
+    const ordered = [...rows].reverse()
+    let lastDay = ''
+    box.innerHTML = ordered
+      .map((m) => {
+        const label = dayLabel(m.at)
+        const sep = label !== lastDay ? `<div class="day-sep"><span>${esc(label)}</span></div>` : ''
+        lastDay = label
+        const mine = m.direction === 'out'
+        const tick = mine ? `<span class="tick ${m.status || ''}" title="${esc(m.status || '')}">${m.status === 'read' ? '✓✓' : m.status === 'delivered' ? '✓✓' : m.status === 'failed' ? '!' : '✓'}</span>` : ''
+        return `${sep}<div class="bubble-row ${mine ? 'is-mine' : 'is-theirs'}">
+          <div class="bubble ${mine ? 'mine' : 'theirs'}${m.status === 'failed' ? ' failed' : ''}">
+            <div class="bubble-text">${esc(m.body || KIND_LABEL[m.kind] || '')}</div>
+            <div class="bubble-meta"><span class="bubble-time">${pad2(new Date(m.at).getHours())}:${pad2(new Date(m.at).getMinutes())}</span>${tick}</div>
+          </div>
+        </div>`
+      })
+      .join('')
+  }
+  // Where the thread starts, said plainly instead of pretending the rest exists.
+  const firstAt = state.threadFirstAt
+  const reachedStart = rows.length >= state.threadTotal
+  $('#thread-more').innerHTML = reachedStart
+    ? ''
+    : `<button class="btn btn-ghost btn-sm" data-act="thread-older">حمّل الأقدم</button>`
+  const note = $('#thread-note')
+  if (note) {
+    note.innerHTML =
+      reachedStart && firstAt
+        ? `<p class="thread-note">المحادثة هنا من أول رسالة محفوظة على الجهاز. واتساب مبيبعتش أرشيف الرقم كامل للجهاز المرتبط، فاللي قبل كده مش موجود.</p>`
+        : ''
+  }
+  renderReplyState()
+}
+
+function renderReplyState() {
+  const btn = $('#reply-send')
+  const area = $('#reply-text')
+  if (!btn || !area) return
+  const ready = area.value.trim().length > 0 && !state.threadSending
+  btn.disabled = !ready
+  btn.classList.toggle('is-busy', state.threadSending)
+}
+
+async function sendReply() {
+  const area = $('#reply-text')
+  const text = (area?.value || '').trim()
+  if (!text || !state.threadPhone || state.threadSending) return
+  state.threadSending = true
+  renderReplyState()
+  try {
+    const data = await api(`/api/chats/${state.threadPhone}/send`, { method: 'POST', body: { text } })
+    area.value = ''
+    state.threadMessages = [data.message, ...state.threadMessages]
+    state.threadTotal += 1
+    renderThread()
+    const box = $('#thread-messages')
+    if (box) box.scrollTop = box.scrollHeight
+  } catch (err) {
+    toast(err.message, 'err')
+    loadThread()
+  } finally {
+    state.threadSending = false
+    renderReplyState()
+  }
+}
+
 /* ---------------------------------------------------------------- contacts */
 
 function contactQuery(extra = {}) {
@@ -532,6 +753,7 @@ function renderContacts() {
           ${meta ? `<div class="item-sub ar">${esc(meta)}</div>` : ''}
         </div>
         <div class="item-actions">
+          <button data-act="contact-chat" data-id="${c.id}" data-phone="${esc(c.phone)}" data-name="${esc(c.name || '')}">المحادثة</button>
           <button data-act="edit-contact" data-id="${c.id}">تعديل</button>
           <button data-act="toggle-dnc" data-id="${c.id}">${c.dnc ? 'إلغاء DNC' : 'DNC'}</button>
         </div>
@@ -1345,23 +1567,35 @@ async function loadProfile() {
   }
 }
 
+/** A number the way a card should read it: +20 10 4058 0225, not a wall of digits. */
+function prettyPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '')
+  if (digits.startsWith('20') && digits.length === 12) return `+20 ${digits.slice(2, 4)} ${digits.slice(4, 8)} ${digits.slice(8)}`
+  return digits ? `+${digits}` : ''
+}
+
 async function loadAbout() {
   try {
     const about = await api('/api/about')
     const html = `
-      <div class="credit-mark"><svg viewBox="0 0 1024 1024" aria-hidden="true"><path d="M182 352 L342 712 L462 464 L582 712 L717 505" fill="none" stroke="currentColor" stroke-width="92" stroke-linejoin="miter" stroke-linecap="butt"/><path d="M842 312 L799 612 L585 473 Z" fill="currentColor"/></svg></div>
-      <div class="credit-body">
-        <div class="credit-company">Qodra</div>
-        <div class="credit-app">Wa.Control</div>
-        <a class="credit-ig" href="https://instagram.com/qodra.studio" target="_blank" rel="noopener">instagram.com/qodra.studio</a>
-        <div class="credit-eyebrow">تم التطوير بواسطة</div>
-        <div class="credit-name">${esc(about.credits.name)}</div>
-        <div class="credit-ar">${esc(about.credits.nameAr)}</div>
-        <a class="credit-phone" href="tel:${esc(about.credits.phone)}" dir="ltr">${esc(about.credits.phone)}</a>
-      </div>
-      <div class="credit-meta">
-        <span><bdi dir="ltr">© 2026 Qodra.</bdi> كل الحقوق محفوظة.</span>
-        <span>إصدار ${esc(about.version)} · ${esc(about.build)}</span>
+      <div class="credit-card">
+        <div class="credit-top">
+          <span class="credit-mark"><svg viewBox="0 0 1024 1024" aria-hidden="true"><path d="M182 352 L342 712 L462 464 L582 712 L717 505" fill="none" stroke="currentColor" stroke-width="92" stroke-linejoin="miter" stroke-linecap="butt"/><path d="M842 312 L799 612 L585 473 Z" fill="currentColor"/></svg></span>
+          <span class="credit-id"><span class="credit-app">Wa.Control</span><span class="credit-company">Qodra</span></span>
+        </div>
+        <div class="credit-who">
+          <span class="credit-eyebrow">تم التطوير بواسطة</span>
+          <span class="credit-name">${esc(about.credits.name)}</span>
+          <span class="credit-ar">${esc(about.credits.nameAr)}</span>
+        </div>
+        <div class="credit-links">
+          <a class="credit-phone" href="tel:${esc(about.credits.phone)}" dir="ltr">${esc(prettyPhone(about.credits.phone))}</a>
+          <a class="credit-ig" href="https://instagram.com/qodra.studio" target="_blank" rel="noopener" dir="ltr">instagram.com/qodra.studio</a>
+        </div>
+        <div class="credit-meta">
+          <span><bdi dir="ltr">© 2026 Qodra.</bdi> كل الحقوق محفوظة.</span>
+          <span dir="ltr">v${esc(about.version)}</span>
+        </div>
       </div>`
     if ($('#about-card')) $('#about-card').innerHTML = html
     if ($('#more-about')) $('#more-about').innerHTML = html
@@ -1404,12 +1638,13 @@ async function syncContacts() {
 
 function renderMore() {
   const active = (state.accounts || []).find((a) => a.id === state.active)
-  $('#more-sub').textContent = active?.number ? `+${active.number}` : '—'
+  $('#more-sub').innerHTML = active?.number ? `<bdi dir="ltr">+${esc(active.number)}</bdi>` : '—'
   const rows = [
     ['account', 'الحساب', active?.label || 'مفيش حساب'],
     ['campaigns', 'الحملات', `${num(state.campaigns?.length || 0)} حملة`],
     ['templates', 'القوالب', `${num(state.templates.length)} قالب`],
     ['groups', 'المجموعات', `${num(state.groups.length)} مجموعة`],
+    ['log', 'السجل', 'كل عملية إرسال'],
   ]
   $('#more-list').innerHTML = rows
     .map(
@@ -1838,6 +2073,30 @@ document.addEventListener('click', async (event) => {
     if (act === 'delete-picked') {
       return deletePickedContacts()
     }
+    if (act === 'contact-chat') {
+      return openThread(el.dataset.phone, el.dataset.name || '')
+    }
+    if (act === 'chat-open') {
+      return openThread(el.dataset.phone, el.dataset.name || '')
+    }
+    if (act === 'chat-more') {
+      return loadChats({ append: true })
+    }
+    if (act === 'thread-back') {
+      state.threadPhone = null
+      state.threadMessages = []
+      return switchView('chats')
+    }
+    if (act === 'thread-older') {
+      const oldest = state.threadMessages[state.threadMessages.length - 1]
+      return oldest ? loadThread({ before: oldest.at, keep: true }) : undefined
+    }
+    if (act === 'thread-export') {
+      return window.open(`/api/chats/${state.threadPhone}/export?format=csv`, '_blank')
+    }
+    if (act === 'reply-send') {
+      return sendReply()
+    }
     if (act === 'select-none') {
       state.selected.clear()
       renderPicker()
@@ -2032,6 +2291,22 @@ $('#contact-list').addEventListener('change', (event) => {
   renderPlan()
 })
 
+$('#chat-search').addEventListener('input', () => {
+  clearTimeout(window.__chatTimer)
+  window.__chatTimer = setTimeout(() => loadChats(), 250)
+})
+$('#reply-text').addEventListener('input', (event) => {
+  const area = event.target
+  area.style.height = 'auto'
+  area.style.height = `${Math.min(area.scrollHeight, 120)}px`
+  renderReplyState()
+})
+$('#reply-text').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !state.isMobile) {
+    event.preventDefault()
+    sendReply()
+  }
+})
 $('#contact-search').addEventListener('input', () => {
   clearTimeout(window.__pickerTimer)
   window.__pickerTimer = setTimeout(() => loadPicker(), 300)
@@ -2154,6 +2429,14 @@ function connectEvents() {
       }
     }
     if (payload.type === 'send') renderSendState(payload.data)
+    if (payload.type === 'chat') {
+      refreshChatBadge()
+      if (state.view === 'chats') {
+        clearTimeout(window.__chatReload)
+        window.__chatReload = setTimeout(() => loadChats(), 700)
+      }
+      if (state.view === 'thread' && payload.data?.phone === state.threadPhone) loadThread()
+    }
     if (payload.type === 'campaign' && state.view === 'campaigns') loadCampaigns()
   }
 }
@@ -2170,6 +2453,7 @@ async function boot() {
   await refreshState()
   if (state.active) {
     await Promise.all([loadLookups(), loadTemplates()])
+    refreshChatBadge()
     switchView('dashboard')
   } else {
     switchView('none')
