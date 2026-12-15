@@ -564,6 +564,19 @@
           <div class="row"><button class="btn btn-primary btn-sm" data-act="save-settings">حفظ</button><span class="hint" id="settings-status"></span></div>
         </div>
 
+
+        <div class="card">
+          <div class="card-head"><h2>قفل التطبيق</h2><span class="pill" id="lock-pill">مقفول</span></div>
+          <p class="hint">بيسأل عن رقم سري لما التطبيق يفتح، ولما يرجع من الخلفية بعد المدة اللي تحت. الرقم بيتحفظ مشفّر على الجهاز، ومفيش حد يقدر يرجّعه لو نسيته.</p>
+          <div class="row">
+            <button class="btn btn-quiet btn-sm" data-act="lock-setup" id="lock-setup-btn">اختار رقم سري</button>
+            <button class="btn btn-ghost btn-sm" data-act="lock-off" id="lock-off-btn">إيقاف القفل</button>
+            <span class="hint" id="lock-status"></span>
+          </div>
+          <label style="margin-top:12px">يقفل بعد كام دقيقة في الخلفية<input id="set-lock-idle" class="field" type="number" min="0" max="60" step="1" inputmode="numeric" /></label>
+          <p class="hint">صفر يعني يقفل أول ما تسيب التطبيق.</p>
+          <div class="row"><button class="btn btn-ghost btn-sm" data-act="lock-idle-save">حفظ المدة</button></div>
+        </div>
         <div class="card credit-card" id="about-card"></div>
       </section>
 
@@ -605,6 +618,36 @@
 
 <div class="sheet" id="sheet" hidden>
   <div class="sheet-panel" id="sheet-panel"></div>
+</div>
+
+
+<div class="lock-screen lock-intro" id="lock-intro" hidden>
+  <div class="lock-box lock-intro-box">
+    <span class="lock-mark"><svg viewBox="0 0 1024 1024" aria-hidden="true"><path d="M182 352 L342 712 L462 464 L582 712 L717 505" fill="none" stroke="currentColor" stroke-width="92" stroke-linejoin="miter" stroke-linecap="butt"/><path d="M842 312 L799 612 L585 473 Z" fill="currentColor"/></svg></span>
+    <h1 class="lock-title">اقفل التطبيق برقم سري</h1>
+    <p class="lock-sub">لو حد فتح الموبايل بتاعك، مش هيشوف المحادثات. التطبيق بيسأل عن الرقم لما يفتح، ولما يرجع من الخلفية بعد مدة.</p>
+    <p class="lock-warn">لو نسيت الرقم السري مفيش طريقة نرجّعه: الحساب على الجهاز بس، وإعادة الفتح من الأول بتمسح النسخة المحلية اللي عليه. خد نسخة احتياطية قبل ما تختار رقم.</p>
+    <div class="lock-actions">
+      <button class="btn btn-primary" data-act="lock-intro-setup">اختار رقم سري</button>
+      <button class="btn btn-ghost" data-act="lock-intro-skip">مش دلوقتي</button>
+    </div>
+  </div>
+</div>
+
+<div class="lock-screen" id="lock-screen" hidden>
+  <div class="lock-box">
+    <span class="lock-mark"><svg viewBox="0 0 1024 1024" aria-hidden="true"><path d="M182 352 L342 712 L462 464 L582 712 L717 505" fill="none" stroke="currentColor" stroke-width="92" stroke-linejoin="miter" stroke-linecap="butt"/><path d="M842 312 L799 612 L585 473 Z" fill="currentColor"/></svg></span>
+    <h1 class="lock-title">التطبيق مقفول</h1>
+    <p class="lock-sub" id="lock-sub">اكتب الرقم السري.</p>
+    <div class="lock-dots" id="lock-dots" aria-live="polite"></div>
+    <p class="lock-error" id="lock-error"></p>
+    <div class="lock-pad" id="lock-pad">
+      <button data-lock-key="1">1</button><button data-lock-key="2">2</button><button data-lock-key="3">3</button>
+      <button data-lock-key="4">4</button><button data-lock-key="5">5</button><button data-lock-key="6">6</button>
+      <button data-lock-key="7">7</button><button data-lock-key="8">8</button><button data-lock-key="9">9</button>
+      <button data-lock-key="back" aria-label="امسح رقم">⌫</button><button data-lock-key="0">0</button><button class="lock-blank" data-lock-key="ok">دخول</button>
+    </div>
+  </div>
 </div>
 
 <div class="toast" id="toast" hidden></div>
