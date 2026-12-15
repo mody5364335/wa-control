@@ -1754,7 +1754,7 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
     return {
       action: 'optout',
       word: stop,
-      notice: wasDnc ? `+${phone} كتب طلب وقف تاني، وهو متسجل DNC بالفعل.` : `+${phone} طلب وقف الرسائل، اتحول لـ DNC.`,
+      notice: wasDnc ? `+${phone} كتب طلب وقف تاني، وهو متسجل ممنوع من الرسائل بالفعل.` : `+${phone} طلب وقف الرسائل، واتحول لقائمة المنع.`,
     }
   }
 
@@ -1813,10 +1813,10 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
   const config = settingsGet().autoReply || {}
   const text = normalise(body)
   const stop = matchAny(text, STOP_WORDS)
-  if (stop) return { action: 'optout', word: stop, note: 'هيتحول لـ DNC ومش هيترد عليه، حتى لو الرد التلقائي مقفول.' }
+  if (stop) return { action: 'optout', word: stop, note: 'هيتمنع من الرسائل ومش هيترد عليه، حتى لو الرد التلقائي مقفول.' }
   if (!config.enabled) return { action: 'off', note: 'الرد التلقائي مقفول.' }
   const contact = contactByPhone(phone)
-  if (contact?.dnc) return { action: 'dnc', note: 'الرقم في DNC، مش هيترد عليه.' }
+  if (contact?.dnc) return { action: 'dnc', note: 'الرقم ممنوع من الرسائل، مش هيترد عليه.' }
   const escape = matchAny(text, ESCAPE_WORDS)
   if (escape) return { action: 'human', word: escape, note: 'هيتوقف الرد التلقائي للمحادثة دي، ومش هيتقاله حاجة.' }
   const last = autoLastReplyAt(phone)
