@@ -26,6 +26,8 @@ import {
   chatList,
   chatMessages,
   chatMarkRead,
+  chatSetPin,
+  chatMessageByWaId,
   chatUnreadTotal,
   chatExportRows,
   messageStoreSent,
@@ -67,8 +69,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.14'
-export const BUILD = '18'
+export const VERSION = '1.0.15'
+export const BUILD = '19'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -618,25 +620,78 @@ app.post('/api/chats/:phone/read', (req, res) => {
   res.json({ ok: true, unread: chatUnreadTotal() })
 })
 
+app.post('/api/chats/:phone/pin', (req, res) => {
+  const phone = String(req.params.phone || '').replace(/\D/g, '')
+  if (!phone) return res.status(400).json({ error: 'رقم مش مظبوط.' })
+  res.json({ ok: true, ...chatSetPin(phone, !!req.body?.pinned) })
+})
+
 /** A reply goes through the same send path as everything else in the app. */
 app.post('/api/chats/:phone/send', wrap(async (req, res) => {
   const phone = String(req.params.phone || '').replace(/\D/g, '')
   const text = String(req.body?.text || '').trim()
+  const replyTo = String(req.body?.replyTo || '').trim() || null
   if (!phone) throw Object.assign(new Error('رقم مش مظبوط.'), { statusCode: 400 })
   if (!text) throw Object.assign(new Error('اكتب رسالة الأول.'), { statusCode: 400 })
+
+  // A quoted reply carries the original message back to WhatsApp, so the other side sees the
+  // quote too. The stored row is the source: an id that is not in this conversation is dropped
+  // rather than sent as a quote of something that may not exist.
+  let quote = null
+  if (replyTo) {
+    const original = chatMessageByWaId(replyTo)
+    if (original && original.phone === phone) {
+      quote = {
+        key: { remoteJid: `${phone}@s.whatsapp.net`, fromMe: original.direction === 'out', id: original.waId },
+        message: original.kind === 'text' ? { conversation: original.body } : { conversation: original.body || `[${original.kind}]` },
+      }
+    }
+  }
+
   const sentAt = new Date().toISOString()
   let result = null
   try {
-    const out = await wa.sendOne({ to: phone, text })
+    const out = await wa.sendOne({ to: phone, text, options: quote ? { quoted: quote } : {} })
     result = out.result
   } catch (err) {
-    messageStoreSent({ phone, waId: `local-${phone}-${Date.now()}`, body: text, sentAt, status: 'failed', error: String(err?.message || err) })
+    messageStoreSent({
+      phone,
+      waId: `local-${phone}-${Date.now()}`,
+      body: text,
+      sentAt,
+      status: 'failed',
+      error: String(err?.message || err),
+      replyTo: quote ? replyTo : null,
+      replyBody: quote ? (chatMessageByWaId(replyTo)?.body || '').slice(0, 240) : null,
+    })
     throw err
   }
   const waId = result?.key?.id || `local-${phone}-${Date.now()}`
-  messageStoreSent({ phone, jid: result?.key?.remoteJid || '', waId, body: text, sentAt, status: 'sent' })
+  messageStoreSent({
+    phone,
+    jid: result?.key?.remoteJid || '',
+    waId,
+    body: text,
+    sentAt,
+    status: 'sent',
+    replyTo: quote ? replyTo : null,
+    replyBody: quote ? (chatMessageByWaId(replyTo)?.body || '').slice(0, 240) : null,
+  })
   chatMarkRead(phone)
-  res.json({ ok: true, message: { waId, phone, direction: 'out', kind: 'text', body: text, status: 'sent', at: sentAt } })
+  res.json({
+    ok: true,
+    message: {
+      waId,
+      phone,
+      direction: 'out',
+      kind: 'text',
+      body: text,
+      status: 'sent',
+      at: sentAt,
+      replyTo: quote ? replyTo : null,
+      replyBody: quote ? (chatMessageByWaId(replyTo)?.body || '').slice(0, 240) : null,
+    },
+  })
 }))
 
 app.get('/api/chats/:phone/export', wrap(async (req, res) => {
