@@ -662,13 +662,19 @@ function renderAutoView() {
   const stats = data.stats || {}
   const on = !!config.enabled
   $('#auto-enabled').checked = on
-  $('#auto-state').textContent = on ? 'شغال' : 'مقفول'
   $('#auto-state').className = on ? 'hint auto-on' : 'hint'
   $('#auto-use-hours').checked = !!config.useHours
   $('#auto-from').value = config.openFrom || '09:00'
   $('#auto-to').value = config.openTo || '23:00'
   $('#auto-closed').value = config.closedReply || ''
   $('#auto-count').textContent = rules.length ? `${num(rules.length)} كلمة` : 'مفيش كلمات'
+  // Say the state in one sentence that cannot be read two ways: rules saved but not switched on
+  // means nothing is being sent, and the screen has to say exactly that.
+  const stateLine = $('#auto-state')
+  if (stateLine) {
+    if (on) stateLine.textContent = rules.length ? 'شغال، وبيرد على الرسائل الجديدة.' : 'شغال، بس مفيش كلمة مضافة، فمش هيرد على حد.'
+    else stateLine.textContent = rules.length ? 'مقفول. الكلمات محفوظة، بس مفيش رد بيتبعت لحد ما تشغله.' : 'مقفول. مفيش رد بيتبعت لحد ما تشغله.'
+  }
   $('#auto-sub').textContent = stats.total
     ? `ردّ على ${num(stats.people)} رقم، ${num(stats.week)} رد في آخر أسبوع.`
     : 'لسه مردّش على حد.'
