@@ -1639,7 +1639,11 @@ export function autoStats() {
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
   const week = db.prepare('SELECT COUNT(*) AS n FROM auto_log WHERE at >= ?').get(since).n
   const silenced = db.prepare('SELECT COUNT(*) AS n FROM chat_state WHERE auto_off = 1').get().n
-  return { total, people, week, silenced }
+  const stopped = db.prepare("SELECT COUNT(*) AS n FROM contacts WHERE dnc = 1 AND IFNULL(dnc_reason, '') LIKE 'طلب وقف%'").get().n
+  const stoppedRecent = db
+    .prepare("SELECT phone, IFNULL(name, '') AS name, dnc_at AS at, dnc_reason AS reason FROM contacts WHERE dnc = 1 AND IFNULL(dnc_reason, '') LIKE 'طلب وقف%' ORDER BY dnc_at DESC LIMIT 20")
+    .all()
+  return { total, people, week, silenced, stopped, stoppedRecent }
 }
 
 export function chatSetAutoOff(phone, off) {
@@ -1739,6 +1743,21 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
     return { action: 'stale' }
   }
 
+  // A stop request is honoured whether the automatic reply is on, off, or was never set up. It
+  // silences first and answers nothing, on every path a message can arrive on.
+  const stop = matchAny(text, STOP_WORDS)
+  if (stop) {
+    const wasDnc = !!contactByPhone(phone)?.dnc
+    contactStopByPhone(phone, `طلب وقف الرسائل: ${stop}`)
+    chatSetAutoOff(phone, true)
+    autoHandledMark(messageId, phone, 'optout')
+    return {
+      action: 'optout',
+      word: stop,
+      notice: wasDnc ? `+${phone} كتب طلب وقف تاني، وهو متسجل DNC بالفعل.` : `+${phone} طلب وقف الرسائل، اتحول لـ DNC.`,
+    }
+  }
+
   if (!config.enabled) {
     autoHandledMark(messageId, phone, 'off')
     return { action: 'off' }
@@ -1748,15 +1767,6 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
   if (contact?.dnc) {
     autoHandledMark(messageId, phone, 'dnc')
     return { action: 'dnc' }
-  }
-
-  // A stop request silences first and answers nothing, ever.
-  const stop = matchAny(text, STOP_WORDS)
-  if (stop) {
-    contactStopByPhone(phone, `طلب وقف الرسائل: ${stop}`)
-    chatSetAutoOff(phone, true)
-    autoHandledMark(messageId, phone, 'optout')
-    return { action: 'optout', word: stop, notice: `+${phone} طلب وقف الرسائل، اتحول لـ DNC.` }
   }
 
   if (chatAutoOff(phone)) {
@@ -1802,11 +1812,11 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
 export function previewAutoReply({ phone = '200000000000', body = '', now = new Date() } = {}) {
   const config = settingsGet().autoReply || {}
   const text = normalise(body)
+  const stop = matchAny(text, STOP_WORDS)
+  if (stop) return { action: 'optout', word: stop, note: 'هيتحول لـ DNC ومش هيترد عليه، حتى لو الرد التلقائي مقفول.' }
   if (!config.enabled) return { action: 'off', note: 'الرد التلقائي مقفول.' }
   const contact = contactByPhone(phone)
   if (contact?.dnc) return { action: 'dnc', note: 'الرقم في DNC، مش هيترد عليه.' }
-  const stop = matchAny(text, STOP_WORDS)
-  if (stop) return { action: 'optout', word: stop, note: 'هيتحول لـ DNC ومش هيترد عليه.' }
   const escape = matchAny(text, ESCAPE_WORDS)
   if (escape) return { action: 'human', word: escape, note: 'هيتوقف الرد التلقائي للمحادثة دي، ومش هيتقاله حاجة.' }
   const last = autoLastReplyAt(phone)
