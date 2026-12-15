@@ -1245,10 +1245,14 @@ export function chatMarkRead(phone) {
 }
 
 /** One page of a thread, newest first. `before` is an ISO timestamp to page back through it. */
-export function chatMessages(phone, { limit = 60, before = null } = {}) {
+export function chatMessages(phone, { limit = 60, before = null, q = '' } = {}) {
   const size = Math.min(Math.max(Number(limit) || 60, 1), THREAD_PAGE_MAX)
   const params = [String(phone)]
   let sql = 'SELECT wa_id AS waId, direction, kind, body, status, error, sent_at AS at FROM messages WHERE chat_phone = ?'
+  if (q) {
+    sql += ' AND body LIKE ?'
+    params.push(`%${q}%`)
+  }
   if (before) {
     sql += ' AND sent_at < ?'
     params.push(String(before))
@@ -1256,8 +1260,12 @@ export function chatMessages(phone, { limit = 60, before = null } = {}) {
   sql += ' ORDER BY sent_at DESC, id DESC LIMIT ?'
   params.push(size)
   const rows = db.prepare(sql).all(...params)
-  const total = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE chat_phone = ?').get(String(phone)).n
-  const first = db.prepare('SELECT MIN(sent_at) AS at FROM messages WHERE chat_phone = ?').get(String(phone))?.at || null
+  const total = q
+    ? db.prepare('SELECT COUNT(*) AS n FROM messages WHERE chat_phone = ? AND body LIKE ?').get(String(phone), `%${q}%`).n
+    : db.prepare('SELECT COUNT(*) AS n FROM messages WHERE chat_phone = ?').get(String(phone)).n
+  const first = q
+    ? null
+    : db.prepare('SELECT MIN(sent_at) AS at FROM messages WHERE chat_phone = ?').get(String(phone))?.at || null
   return { total, firstAt: first, phone: String(phone), name: chatName(String(phone)), messages: rows }
 }
 
@@ -1266,4 +1274,4 @@ export function chatExportRows(phone) {
   return db
     .prepare('SELECT sent_at AS at, direction, kind, body, status FROM messages WHERE chat_phone = ? ORDER BY sent_at ASC, id ASC')
     .all(String(phone))
-                                           }
+}
