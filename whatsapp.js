@@ -5,7 +5,22 @@ import fs from 'node:fs'
 import path from 'node:path'
 import fs2 from 'node:fs'
 import { createRequire } from 'node:module'
-import { upsertWhatsAppContacts, db, isOpen as dbIsOpen, groupCreate, groupGet, groupUpdate, groupsAll, settingsGet, settingsSave } from './db.js'
+import {
+  upsertWhatsAppContacts,
+  db,
+  isOpen as dbIsOpen,
+  groupCreate,
+  groupGet,
+  groupUpdate,
+  groupsAll,
+  settingsGet,
+  settingsSave,
+  messageFromBaileys,
+  messagesStore,
+  messageSetStatus,
+  messageStoreSent,
+  chatMarkRead,
+} from './db.js'
 import { activeAccountId, accountAuthDir, accountSetNumber } from './accounts.js'
 
 const makeWASocket = baileys.makeWASocket || baileys.default
@@ -181,6 +196,57 @@ function clearAuth() {
   }
 }
 
+/* ------------------------------------------------------------- conversations */
+
+/**
+ * What can honestly be shown as a conversation.
+ *
+ * Two sources, and nothing else: messages that arrive while this socket is up, and whatever
+ * history WhatsApp chose to send when the account was linked. There is no way to ask WhatsApp
+ * for the whole archive of a number from a linked device, so a thread starts where those two
+ * sources start and the screen says so rather than pretending the rest is missing.
+ */
+let ingestCount = 0
+let lastIngestAt = null
+
+function ingestMessages(list = [], source = 'live') {
+  if (!dbIsOpen() || !list?.length) return { added: 0 }
+  const rows = []
+  for (const msg of list) {
+    const row = messageFromBaileys(msg)
+    if (row) rows.push(row)
+  }
+  let added = 0
+  try {
+    added = messagesStore(rows).added
+  } catch (err) {
+    console.log(`[chat] storing ${rows.length} message(s) failed: ${err?.message || err}`)
+    return { added: 0 }
+  }
+  if (added) {
+    ingestCount += added
+    lastIngestAt = new Date().toISOString()
+    emit('chat', { added, source, phone: rows[rows.length - 1]?.phone || null })
+  }
+  return { added }
+}
+
+/** WhatsApp's numeric ack status, in the words the screen uses. */
+const ACK = { 0: 'failed', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' }
+
+function applyAck(updates = []) {
+  if (!dbIsOpen()) return
+  for (const update of updates) {
+    const id = update?.key?.id
+    const status = ACK[update?.update?.status]
+    if (id && status) messageSetStatus(id, status)
+  }
+}
+
+export function chatIngestState() {
+  return { stored: dbIsOpen() ? db.prepare('SELECT COUNT(*) AS n FROM messages').get().n : 0, ingestCount, lastIngestAt }
+}
+
 export async function connect() {
   if (starting) return snapshot()
   if (sock && ['open', 'connecting', 'qr'].includes(state.status)) return snapshot()
@@ -275,12 +341,30 @@ export async function connect() {
     sock.ev.on('contacts.update', onContacts)
     sock.ev.on('groups.upsert', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
     sock.ev.on('groups.update', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
-    sock.ev.on('messaging-history.set', ({ contacts, isLatest }) => {
+    sock.ev.on('messaging-history.set', ({ contacts, messages, isLatest }) => {
       if (contacts?.length) {
         rememberContacts(contacts)
         onContacts(contacts)
       }
+      // The history WhatsApp sends on link is the only archive a linked device is given.
+      if (messages?.length) {
+        const { added } = ingestMessages(messages, 'history')
+        if (added) console.log(`[chat] history: ${added} message(s) stored`)
+      }
       if (isLatest) syncContacts().catch((err) => console.log(`[sync] after history: ${err?.message || err}`))
+    })
+    sock.ev.on('messages.upsert', ({ messages, type }) => {
+      ingestMessages(messages, type === 'append' ? 'append' : 'live')
+    })
+    sock.ev.on('messages.update', (updates) => applyAck(updates))
+    sock.ev.on('message-receipt.update', (updates) => {
+      if (!dbIsOpen()) return
+      for (const u of updates || []) {
+        const id = u?.key?.id
+        if (!id) continue
+        if (u.receipt?.readTimestamp) messageSetStatus(id, 'read')
+        else if (u.receipt?.receiptTimestamp) messageSetStatus(id, 'delivered')
+      }
     })
 
     setState({ status: 'connecting', error: null })
