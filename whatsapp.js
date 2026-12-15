@@ -20,6 +20,8 @@ import {
   messageSetStatus,
   messageStoreSent,
   chatMarkRead,
+  autoLogAdd,
+  decideAutoReply,
 } from './db.js'
 import { activeAccountId, accountAuthDir, accountSetNumber } from './accounts.js'
 
@@ -227,8 +229,42 @@ function ingestMessages(list = [], source = 'live') {
     ingestCount += added
     lastIngestAt = new Date().toISOString()
     emit('chat', { added, source, phone: rows[rows.length - 1]?.phone || null })
+    // Only a message WhatsApp hands over as it arrives can be answered automatically. The batch
+    // it sends when the account is linked is history, and answering it would reply to old
+    // questions. The engine keeps its own guard as well; this is the first of the two.
+    if (source === 'live') autoReplyFor(rows)
   }
   return { added }
+}
+
+/**
+ * Answer what should be answered, one message at a time. Nothing here decides policy: the engine
+ * does that and this only carries out the answer, logs it, and tells the screen what happened.
+ */
+async function autoReplyFor(rows = []) {
+  for (const row of rows) {
+    if (!row || row.direction !== 'in' || !row.body) continue
+    let decision = null
+    try {
+      decision = decideAutoReply({ messageId: row.waId, phone: row.phone, body: row.body, sentAt: row.sentAt })
+    } catch (err) {
+      console.log(`[auto] decision failed for ${row.waId}: ${err?.message || err}`)
+      continue
+    }
+    if (decision?.notice) emit('notice', { text: decision.notice, phone: row.phone, kind: decision.action })
+    if (decision?.action !== 'reply' || !decision.reply) continue
+    try {
+      const { result } = await sendOne({ to: row.phone, text: decision.reply })
+      const waId = result?.key?.id || `local-${row.phone}-${Date.now()}`
+      const sentAt = new Date().toISOString()
+      messageStoreSent({ phone: row.phone, jid: result?.key?.remoteJid || '', waId, body: decision.reply, sentAt, status: 'sent' })
+      autoLogAdd({ phone: row.phone, ruleId: decision.ruleId, kind: decision.kind, body: decision.reply })
+      emit('chat', { added: 1, source: 'auto', phone: row.phone })
+      console.log(`[auto] replied to ${row.phone} (${decision.kind})`)
+    } catch (err) {
+      console.log(`[auto] reply to ${row.phone} failed: ${err?.message || err}`)
+    }
+  }
 }
 
 /** WhatsApp's numeric ack status, in the words the screen uses. */
