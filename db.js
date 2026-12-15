@@ -1830,3 +1830,61 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
   if (hit) return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
   return { action: 'none', note: 'مفيش كلمة متطابقة.' }
 }
+
+/* ----------------------------------------------------------- weekly report */
+
+/**
+ * One week in numbers, and the week before it for comparison, so a number has something to be
+ * measured against instead of standing alone. Everything here is counted from what this account
+ * actually stored; nothing is estimated.
+ */
+export function weeklyReport({ days = 7 } = {}) {
+  const span = Math.max(1, Math.min(Number(days) || 7, 90))
+  const nowMs = Date.now()
+  const since = new Date(nowMs - span * 86400000).toISOString()
+  const before = new Date(nowMs - 2 * span * 86400000).toISOString()
+  const one = (sql, ...params) => db.prepare(sql).get(...params)?.n || 0
+
+  const sent = one("SELECT COUNT(*) AS n FROM messages WHERE direction = 'out' AND sent_at >= ?", since)
+  const sentBefore = one("SELECT COUNT(*) AS n FROM messages WHERE direction = 'out' AND sent_at >= ? AND sent_at < ?", before, since)
+  const received = one("SELECT COUNT(*) AS n FROM messages WHERE direction = 'in' AND sent_at >= ?", since)
+  const receivedBefore = one("SELECT COUNT(*) AS n FROM messages WHERE direction = 'in' AND sent_at >= ? AND sent_at < ?", before, since)
+  const newContacts = one('SELECT COUNT(*) AS n FROM contacts WHERE created_at >= ?', since)
+  const stopped = one("SELECT COUNT(*) AS n FROM contacts WHERE dnc = 1 AND IFNULL(dnc_reason, '') LIKE 'طلب وقف%' AND dnc_at >= ?", since)
+  const autoReplies = one('SELECT COUNT(*) AS n FROM auto_log WHERE at >= ?', since)
+
+  const campaigns = db
+    .prepare(
+      `SELECT c.id, c.name, c.status, c.created_at AS createdAt,
+              (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id) AS total,
+              (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status IN ('sent','delivered','read')) AS sentCount,
+              (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'failed') AS failed,
+              (SELECT COUNT(*) FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status IN ('sent','delivered','read')
+                 AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_phone = r.phone AND m.direction = 'in' AND m.sent_at > IFNULL(r.sent_at, r.created_at))) AS replied
+         FROM campaigns c WHERE c.created_at >= ? ORDER BY c.id DESC`,
+    )
+    .all(since)
+
+  const topChats = db
+    .prepare(
+      `SELECT m.chat_phone AS phone, IFNULL(c.name, '') AS name, COUNT(*) AS n,
+              SUM(CASE WHEN m.direction = 'in' THEN 1 ELSE 0 END) AS inbound
+         FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone
+        WHERE m.sent_at >= ? GROUP BY m.chat_phone ORDER BY n DESC LIMIT 5`,
+    )
+    .all(since)
+
+  return {
+    days: span,
+    since,
+    sent,
+    sentBefore,
+    received,
+    receivedBefore,
+    newContacts,
+    stopped,
+    autoReplies,
+    campaigns,
+    topChats,
+  }
+}
