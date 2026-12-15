@@ -40,6 +40,7 @@ import {
   autoStats,
   chatSetAutoOff,
   previewAutoReply,
+  weeklyReport,
   messageStoreSent,
   CHAT_PAGE_MAX,
   THREAD_PAGE_MAX,
@@ -79,8 +80,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.22'
-export const BUILD = '29'
+export const VERSION = '1.0.23'
+export const BUILD = '30'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -667,6 +668,29 @@ app.delete('/api/auto/rules/:id', (req, res) => res.json(autoRuleDelete(req.para
 
 app.post('/api/auto/preview', (req, res) => {
   res.json(previewAutoReply({ body: String(req.body?.body || '').slice(0, 500) }))
+})
+
+app.get('/api/report/weekly', (req, res) => {
+  res.json(weeklyReport({ days: Number(req.query.days) || 7 }))
+})
+
+app.get('/api/report/weekly/export', (req, res) => {
+  const data = weeklyReport({ days: Number(req.query.days) || 7 })
+  const rows = [
+    ['الفترة', `آخر ${data.days} يوم`],
+    ['رسائل اتبعتت', data.sent],
+    ['رسائل وصلت', data.received],
+    ['أرقام جديدة', data.newContacts],
+    ['ردود تلقائية', data.autoReplies],
+    ['طلبوا وقف', data.stopped],
+    ['', ''],
+    ['الحملة', 'اتبعت', 'فشل', 'ردوا', 'نسبة الرد'],
+    ...data.campaigns.map((c) => [c.name, c.sentCount, c.failed, c.replied, c.sentCount ? `${Math.round((c.replied / c.sentCount) * 100)}%` : '']),
+  ]
+  const csv = rows.map((r) => r.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n')
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8')
+  res.setHeader('Content-Disposition', `attachment; filename="wa-control-weekly.csv"`)
+  res.send(`\ufeff${csv}`)
 })
 
 app.get('/api/search/messages', (req, res) => {
