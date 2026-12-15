@@ -30,6 +30,9 @@ import {
   chatMessageByWaId,
   chatUnreadTotal,
   chatExportRows,
+  messagesSearch,
+  searchIndexBackfill,
+  searchIndexState,
   messageStoreSent,
   CHAT_PAGE_MAX,
   THREAD_PAGE_MAX,
@@ -69,8 +72,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.15'
-export const BUILD = '20'
+export const VERSION = '1.0.16'
+export const BUILD = '21'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -447,6 +450,7 @@ app.post('/api/accounts/:id/open', wrap(async (req, res) => {
   accounts.openAccount(id)
   camp.recoverInterrupted()
   camp.startScheduler()
+  buildSearchIndex()
   res.json({ ...accountPayload(), ...wa.snapshot(), hasSession: wa.hasSession() })
   // Connecting after the response: a QR scan takes as long as it takes, and the page watches the
   // event stream for the code.
@@ -613,6 +617,41 @@ app.get('/api/chats/:phone/messages', (req, res) => {
     }),
   )
 })
+
+/**
+ * The search index for conversations stored before it existed. One chunk per turn of the loop, so
+ * the panel stays answerable while it catches up instead of freezing on the whole history.
+ */
+let searchIndexRunning = false
+async function buildSearchIndex() {
+  if (searchIndexRunning || !dbIsOpen()) return
+  searchIndexRunning = true
+  try {
+    for (let i = 0; i < 400; i += 1) {
+      const step = searchIndexBackfill({ chunk: 400 })
+      if (step.done) break
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  } catch (err) {
+    console.log(`[search] index build stopped: ${err?.message || err}`)
+  } finally {
+    searchIndexRunning = false
+  }
+}
+
+app.get('/api/search/messages', (req, res) => {
+  res.json(
+    messagesSearch({
+      q: String(req.query.q || '').slice(0, 80),
+      filter: String(req.query.filter || ''),
+      groupId: req.query.group ? Number(req.query.group) : null,
+      limit: Math.min(Number(req.query.limit) || 40, 60),
+      page: Number(req.query.page) || 1,
+    }),
+  )
+})
+
+app.get('/api/search/state', (req, res) => res.json(searchIndexState()))
 
 app.post('/api/chats/:phone/read', (req, res) => {
   const phone = String(req.params.phone || '').replace(/\D/g, '')
@@ -1168,6 +1207,7 @@ const server = app.listen(PORT, HOST, () => {
   if (legacy.migrated) console.log('  Existing data was moved into the first account.')
   if (reopened) console.log(`  Reopened account ${reopened.id}${reopened.number ? ` (+${reopened.number})` : ''}.`)
   console.log('')
+  if (reopened) buildSearchIndex()
   if (reopened) wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
 })
 
