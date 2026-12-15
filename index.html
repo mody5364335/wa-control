@@ -41,6 +41,11 @@
         <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M17 8h4M19 6v4"/></svg>
         جهات الاتصال
       </button>
+      <button class="nav-item" data-act="nav" data-view="chats">
+        <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4V5z"/><path d="M8 9h8M8 12h5"/></svg>
+        المحادثات
+        <span class="nav-badge" id="chat-badge" hidden></span>
+      </button>
       <button class="nav-item" data-act="nav" data-view="groups">
         <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
         المجموعات
@@ -119,6 +124,43 @@
         <div class="card">
           <div class="card-head"><h2>آخر العمليات</h2><button class="link-btn" data-act="nav" data-view="log">السجل</button></div>
           <ul class="feed" id="dash-activity"></ul>
+        </div>
+      </section>
+
+      <!-- ---------------------------------------------------------- conversations -->
+      <section class="view" data-view="chats">
+        <header class="view-head">
+          <div><h1>المحادثات</h1><p id="chats-sub">—</p></div>
+        </header>
+        <div class="card chat-card">
+          <div class="chat-search">
+            <input id="chat-search" class="field" placeholder="ابحث بالاسم أو الرقم" inputmode="search" />
+          </div>
+          <div id="chat-list" class="chat-list"></div>
+          <div id="chat-more" class="list-foot"></div>
+        </div>
+      </section>
+
+      <section class="view" data-view="thread">
+        <header class="view-head thread-head">
+          <button class="icon-btn" data-act="thread-back" aria-label="رجوع">
+            <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+          </button>
+          <div class="thread-who"><h1 id="thread-name">—</h1><p id="thread-sub">—</p></div>
+          <button class="icon-btn" data-act="thread-export" aria-label="تصدير">
+            <svg viewBox="0 0 24 24"><path d="M12 4v10M8 11l4 4 4-4"/><path d="M5 19h14"/></svg>
+          </button>
+        </header>
+        <div id="thread-note"></div>
+        <div class="card thread-card">
+          <div id="thread-messages" class="thread"></div>
+          <div id="thread-more" class="thread-more"></div>
+        </div>
+        <div class="composer">
+          <textarea id="reply-text" class="composer-input" rows="1" placeholder="اكتب رسالة"></textarea>
+          <button class="composer-send" data-act="reply-send" id="reply-send" aria-label="إرسال">
+            <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
+          </button>
         </div>
       </section>
 
@@ -430,9 +472,10 @@
         <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
         <span>إرسال</span>
       </button>
-      <button class="tab" data-act="nav" data-view="log">
-        <svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
-        <span>السجل</span>
+      <button class="tab" data-act="nav" data-view="chats">
+        <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4V5z"/><path d="M8 9h8M8 12h5"/></svg>
+        <span>المحادثات</span>
+        <span class="tab-badge" id="chat-tab-badge" hidden></span>
       </button>
       <button class="tab" data-act="nav" data-view="more">
         <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
@@ -449,4 +492,4 @@
 <div class="toast" id="toast" hidden></div>
 <script src="/app.js"></script>
 </body>
-          </html>
+</html>
