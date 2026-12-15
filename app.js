@@ -977,7 +977,7 @@ function renderContacts() {
     .map((c) => {
       const meta = [c.tags.map((t) => t.name).join(' · '), c.groups.map((g) => g.name).join(' · ')].filter(Boolean).join(' — ')
       const picked = state.selContacts.has(c.id)
-      return `<div class="item${picked ? ' is-picked' : ''}">
+      return `<div class="item is-contact${picked ? ' is-picked' : ''}">
         <label class="pick-box"><input type="checkbox" data-act="pick-contact" data-id="${c.id}" ${picked ? 'checked' : ''} aria-label="تحديد" /></label>
         <div class="item-body">
           <div class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">ممنوع</span>' : ''}</div>
