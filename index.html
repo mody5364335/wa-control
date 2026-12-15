@@ -150,6 +150,9 @@
           <button class="icon-btn" data-act="thread-search" aria-label="بحث في المحادثة">
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
           </button>
+          <button class="icon-btn" data-act="thread-pin" id="thread-pin" aria-label="تثبيت المحادثة" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2h-5v5l-1 2-1-2v-5H5v-2l3-3z"/></svg>
+          </button>
           <button class="icon-btn" data-act="thread-export" aria-label="تصدير">
             <svg viewBox="0 0 24 24"><path d="M12 4v10M8 11l4 4 4-4"/><path d="M5 19h14"/></svg>
           </button>
@@ -163,11 +166,22 @@
           <div id="thread-messages" class="thread"></div>
           <div id="thread-more" class="thread-more"></div>
         </div>
-        <div class="composer">
-          <textarea id="reply-text" class="composer-input" rows="1" placeholder="اكتب رسالة"></textarea>
-          <button class="composer-send" data-act="reply-send" id="reply-send" aria-label="إرسال">
-            <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
-          </button>
+        <div class="composer-wrap">
+          <div id="reply-quote" class="reply-quote" hidden>
+            <div class="reply-quote-body">
+              <span class="reply-quote-label">بترد على</span>
+              <span id="reply-quote-text" class="reply-quote-text"></span>
+            </div>
+            <button class="icon-btn reply-quote-x" data-act="reply-cancel" aria-label="إلغاء الرد">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="composer">
+            <textarea id="reply-text" class="composer-input" rows="1" placeholder="اكتب رسالة"></textarea>
+            <button class="composer-send" data-act="reply-send" id="reply-send" aria-label="إرسال">
+              <svg viewBox="0 0 24 24"><path d="M4 12l16-7-4 16-4-6-8-3z"/></svg>
+            </button>
+          </div>
         </div>
       </section>
 
