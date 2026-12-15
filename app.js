@@ -205,6 +205,7 @@ const TITLES = {
   chats: 'المحادثات',
   search: 'البحث في الرسائل',
   auto: 'الرد التلقائي',
+  report: 'التقرير الأسبوعي',
   thread: 'محادثة',
   contacts: 'جهات الاتصال',
   groups: 'المجموعات',
@@ -234,6 +235,7 @@ function renderView(view) {
   if (view === 'chats') return loadChats()
   if (view === 'search') return openSearchView()
   if (view === 'auto') return loadAutoView()
+  if (view === 'report') return loadReportView()
   if (view === 'thread') return renderThread()
   if (view === 'contacts') return loadContacts()
   if (view === 'groups') return loadGroupsView()
@@ -643,6 +645,80 @@ function renderSearch() {
     rows.length < state.searchTotal
       ? `<button class="btn btn-ghost btn-sm" data-act="search-more">حمّل 30 كمان</button><span class="hint">عرض ${num(rows.length)} من ${num(state.searchTotal)}</span>`
       : ''
+}
+
+/** A number with the week before it beside it, so it means something on its own. */
+const deltaLine = (now, before, noun) => {
+  const diff = Number(now) - Number(before)
+  if (!before) return 'مفيش أرقام للأسبوع اللي فات'
+  if (!diff) return 'زي الأسبوع اللي فات'
+  return diff > 0 ? `أكتر من الأسبوع اللي فات بـ ${count(Math.abs(diff), noun, noun + 'ين', noun + 'ات')}` : `أقل من الأسبوع اللي فات بـ ${count(Math.abs(diff), noun, noun + 'ين', noun + 'ات')}`
+}
+
+async function loadReportView() {
+  try {
+    const data = await api('/api/report/weekly')
+    state.report = data
+    renderReport(data)
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderReport(data) {
+  const body = $('#report-body')
+  if (!body) return
+  const campaigns = data.campaigns || []
+  const chats = data.topChats || []
+  const card = (label, value, note) =>
+    `<div class="stat"><div class="stat-label">${esc(label)}</div><div class="stat-value">${num(value)}</div><div class="stat-note">${esc(note)}</div></div>`
+  body.innerHTML = `
+    <div class="card">
+      <div class="report-stats">
+        ${card('اتبعت', data.sent, deltaLine(data.sent, data.sentBefore, 'رسالة'))}
+        ${card('وصل', data.received, deltaLine(data.received, data.receivedBefore, 'رسالة'))}
+        ${card('أرقام جديدة', data.newContacts, 'اتضافت في الأسبوع ده')}
+        ${card('ردود تلقائية', data.autoReplies, 'من غير تدخل')}
+        ${card('طلبوا وقف', data.stopped, 'اتحولوا لقائمة المنع')}
+        ${card('حملات', campaigns.length, 'اتعملت الأسبوع ده')}
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>الحملات</h2><span class="hint">${campaigns.length ? 'الردود محسوبة من بعد الإرسال' : ''}</span></div>
+      ${
+        campaigns.length
+          ? `<div class="report-table">${campaigns
+              .map(
+                (c) => `<div class="report-row">
+                  <div class="report-main">
+                    <div class="item-title">${esc(c.name)}</div>
+                    <div class="item-sub">${count(c.sentCount, 'رسالة اتبعتت', 'رسالتين اتبعتوا', 'رسائل اتبعتت')}${c.failed ? ` · ${count(c.failed, 'فشل واحد', 'اتنين فشلوا', 'فشلوا')}` : ''}</div>
+                  </div>
+                  <div class="report-rate">${c.sentCount ? `${num(Math.round((c.replied / c.sentCount) * 100))}%` : '—'}<span>ردوا</span></div>
+                </div>`,
+              )
+              .join('')}</div>`
+          : '<div class="empty"><div class="empty-title">مفيش حملات الأسبوع ده</div><div class="empty-hint">أي حملة تعملها هتظهر هنا بنسبة اللي ردوا عليها.</div></div>'
+      }
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>أكتر محادثات</h2></div>
+      ${
+        chats.length
+          ? `<div class="report-table">${chats
+              .map(
+                (c) => `<button class="report-row" data-act="chat-open" data-phone="${esc(c.phone)}" data-name="${esc(c.name || '')}">
+                  <div class="report-main">
+                    <div class="item-title">${esc(c.name || `+${c.phone}`)}</div>
+                    <div class="item-sub">${count(c.n, 'رسالة', 'رسالتين', 'رسائل')}</div>
+                  </div>
+                </button>`,
+              )
+              .join('')}</div>`
+          : '<div class="empty">مفيش رسائل في الفترة دي.</div>'
+      }
+    </div>`
+  $('#report-sub').textContent = `آخر ${count(data.days, 'يوم', 'يومين', 'أيام')} لحد النهاردة.`
 }
 
 async function loadAutoView() {
@@ -1511,7 +1587,7 @@ async function loadCampaigns() {
         }</span>
       </div>
       <div class="bar${pct > 85 ? ' is-high' : ''}"><i style="width:${pct}%"></i></div>
-      <p class="hint" style="margin-top:8px">${num(d.sent)} من ${num(d.cap)} رسالة النهاردة. الحملة بتوقف لوحدها عند الحد.</p>`
+      <p class="hint" style="margin-top:8px">اترسلت ${num(d.sent)} من ${num(d.cap)} رسالة النهاردة. الحملة بتوقف لوحدها عند الحد.</p>`
   } catch (err) {
     toast(err.message, 'err')
   }
@@ -2404,6 +2480,9 @@ document.addEventListener('click', async (event) => {
       }
       return
     }
+    if (act === 'report-export') {
+      return window.open('/api/report/weekly/export', '_blank')
+    }
     if (act === 'search-open') {
       return switchView('search')
     }
@@ -2485,7 +2564,7 @@ document.addEventListener('click', async (event) => {
         openSheet(
           sheetShell({
             title: 'متابعة اللي مردّوش',
-            body: `<p class="summary">اتبعتت الحملة لـ ${count(silent.length, 'رقم', 'رقمين', 'أرقام')} ومفيش رد منهم. المتابعة بتتحفظ كحملة مسودة، ومش بتتبعت لحد ما تفتحها وتشغّلها بنفسك.</p>
+            body: `<p class="summary">الحملة اتبعتت لـ${count(silent.length, 'رقم', 'رقمين', 'أرقام')} ومفيش رد منهم. المتابعة بتتحفظ كحملة مسودة، ومش بتتبعت لحد ما تفتحها وتشغّلها بنفسك.</p>
               <div class="list" style="max-height:34vh;overflow:auto;margin:10px 0">${silent
                 .map(
                   (r) => `<div class="item"><div class="item-body">
