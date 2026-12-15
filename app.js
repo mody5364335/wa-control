@@ -41,6 +41,12 @@ const state = {
   threadQuery: '',
   threadPinned: false,
   replyTo: null,
+  searchQuery: '',
+  searchFilter: '',
+  searchGroup: '',
+  searchResults: [],
+  searchTotal: 0,
+  searchPage: 1,
   statusImage: null,
   isMobile: false,
 }
@@ -196,6 +202,7 @@ function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false
 const TITLES = {
   dashboard: 'لوحة التحكم',
   chats: 'المحادثات',
+  search: 'البحث في الرسائل',
   thread: 'محادثة',
   contacts: 'جهات الاتصال',
   groups: 'المجموعات',
@@ -223,6 +230,7 @@ function renderView(view) {
   if (view === 'none') return renderNoAccount()
   if (view === 'dashboard') return loadDashboard()
   if (view === 'chats') return loadChats()
+  if (view === 'search') return openSearchView()
   if (view === 'thread') return renderThread()
   if (view === 'contacts') return loadContacts()
   if (view === 'groups') return loadGroupsView()
@@ -561,6 +569,77 @@ async function refreshChatBadge() {
   } catch {
     /* the badge is decoration; a failure here must not surface */
   }
+}
+
+function openSearchView() {
+  const groupBox = $('#s-group')
+  if (groupBox && !groupBox.options.length) {
+    groupBox.innerHTML = state.groups.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('')
+  }
+  if (!$('#m-search').value.trim()) return renderSearch()
+  return loadSearch()
+}
+
+async function loadSearch({ append = false } = {}) {
+  const q = ($('#m-search')?.value || '').trim()
+  state.searchQuery = q
+  state.searchFilter = $('#s-filter')?.value || ''
+  state.searchGroup = $('#s-group')?.value || ''
+  const groupBox = $('#s-group')
+  if (groupBox) groupBox.hidden = state.searchFilter !== 'group'
+  if (!q) {
+    state.searchResults = []
+    state.searchTotal = 0
+    state.searchPage = 1
+    return renderSearch()
+  }
+  const page = append ? state.searchPage + 1 : 1
+  const params = new URLSearchParams({ q, limit: '30', page: String(page) })
+  if (state.searchFilter) params.set('filter', state.searchFilter)
+  if (state.searchFilter === 'group' && state.searchGroup) params.set('group', state.searchGroup)
+  try {
+    const data = await api(`/api/search/messages?${params}`)
+    state.searchPage = page
+    state.searchTotal = data.total
+    state.searchResults = append ? [...state.searchResults, ...data.messages] : data.messages
+    renderSearch()
+  } catch (err) {
+    toast(err.message, 'err')
+  }
+}
+
+function renderSearch() {
+  const el = $('#search-list')
+  if (!el) return
+  const rows = state.searchResults || []
+  if (!state.searchQuery) {
+    el.innerHTML =
+      '<div class="empty"><div class="empty-title">اكتب كلمة</div><div class="empty-hint">البحث بيجيب الرسائل من كل المحادثات مرة واحدة، وتقدر تحصره في غير المقروءة أو VIP أو مجموعة.</div></div>'
+    $('#search-more').innerHTML = ''
+    $('#search-sub').textContent = 'ابحث في كل المحادثات مرة واحدة.'
+    return
+  }
+  if (!rows.length) {
+    el.innerHTML = `<div class="empty"><div class="empty-title">مفيش رسالة فيها «${esc(state.searchQuery)}»</div><div class="empty-hint">جرّب كلمة أقصر، أو شيل الفلتر.</div></div>`
+    $('#search-more').innerHTML = ''
+    $('#search-sub').textContent = 'مفيش نتائج.'
+    return
+  }
+  el.innerHTML = rows
+    .map((m) => {
+      const who = m.name || `+${m.phone}`
+      const mine = m.direction === 'out' ? '<span class="search-mine">أنت:</span> ' : ''
+      return `<button class="search-row" data-act="chat-open" data-phone="${esc(m.phone)}" data-name="${esc(m.name || '')}">
+        <span class="search-top"><span class="search-name">${esc(who)}</span><span class="search-time">${esc(fmtDate(m.at))}</span></span>
+        <span class="search-body">${mine}${highlight(m.body || '', state.searchQuery)}</span>
+      </button>`
+    })
+    .join('')
+  $('#search-sub').textContent = `${count(state.searchTotal, 'رسالة فيها', 'رسالتان فيهما', 'رسائل فيها')} «${esc(state.searchQuery)}».`
+  $('#search-more').innerHTML =
+    rows.length < state.searchTotal
+      ? `<button class="btn btn-ghost btn-sm" data-act="search-more">حمّل 30 كمان</button><span class="hint">عرض ${num(rows.length)} من ${num(state.searchTotal)}</span>`
+      : ''
 }
 
 async function openThread(phone, name = '') {
@@ -2182,6 +2261,12 @@ document.addEventListener('click', async (event) => {
     if (act === 'reply-send') {
       return sendReply()
     }
+    if (act === 'search-open') {
+      return switchView('search')
+    }
+    if (act === 'search-more') {
+      return loadSearch({ append: true })
+    }
     if (act === 'reply-to') {
       const target = (state.threadMessages || []).find((m) => m.waId === el.dataset.wa)
       if (!target) return
@@ -2411,6 +2496,25 @@ $('#thread-search-input').addEventListener('input', (event) => {
     loadThread()
   }, 300)
 })
+$('#m-search').addEventListener('input', (event) => {
+  const value = event.target.value.trim()
+  clearTimeout(window.__msgSearch)
+  window.__msgSearch = setTimeout(() => {
+    if (value.length >= 2) loadSearch()
+    else {
+      state.searchQuery = value
+      state.searchResults = []
+      state.searchTotal = 0
+      renderSearch()
+    }
+  }, 320)
+})
+$('#s-filter').addEventListener('change', () => {
+  const groupBox = $('#s-group')
+  if (groupBox) groupBox.hidden = $('#s-filter').value !== 'group'
+  loadSearch()
+})
+$('#s-group').addEventListener('change', () => loadSearch())
 $('#reply-text').addEventListener('input', (event) => {
   const area = event.target
   area.style.height = 'auto'
