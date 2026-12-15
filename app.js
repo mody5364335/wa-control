@@ -141,7 +141,7 @@ const fmtTime = (iso) => {
 /** Arabic counts read wrong without this: 1 رقم، 2 رقمان، 3-10 أرقام، 11+ رقم. */
 function count(n, one, two, few, many = one) {
   const value = Number(n) || 0
-  if (value === 1) return `${num(value)} ${one}`
+  if (value === 1) return `${one} ${/[ةه]$/.test(one) ? 'واحدة' : 'واحد'}`
   if (value === 2) return `${two}`
   if (value >= 3 && value <= 10) return `${num(value)} ${few}`
   return `${num(value)} ${many}`
@@ -423,11 +423,11 @@ async function loadDashboard() {
     const c = data.campaigns || {}
     const log = data.log || {}
     const daily = data.daily || { sent: 0, cap: 200 }
-    $('#dash-sub').textContent = data.totalContacts ? `${num(data.totalContacts)} رقم` : 'الحساب فاضي لسه'
+    $('#dash-sub').textContent = data.totalContacts ? count(data.totalContacts, 'رقم', 'رقمين', 'أرقام') : 'الحساب فاضي لسه'
 
     $('#dash-stats').innerHTML = [
       ['جهات الاتصال', num(data.totalContacts), `${num(data.last7)} في آخر 7 أيام`],
-      ['VIP', num(data.vipContacts), `${num(data.groups)} مجموعة`],
+      ['VIP', num(data.vipContacts), count(data.groups, 'مجموعة', 'مجموعتين', 'مجموعات')],
       ['اتبعت النهاردة', num(log.todaySent), daily.cap ? `من ${num(daily.cap)}` : ''],
       ['فشل النهاردة', num(log.todayFailed), log.pending ? `${num(log.pending)} في الانتظار` : ''],
     ]
@@ -553,7 +553,7 @@ function renderChats() {
       </button>`,
     )
     .join('')
-  $('#chats-sub').textContent = `${count(state.chatTotal, 'محادثة محفوظة', 'محادثتان محفوظتان', 'محادثات محفوظة')} على الجهاز ده.`
+  $('#chats-sub').textContent = `${count(state.chatTotal, 'محادثة محفوظة', 'محادثتين محفوظتين', 'محادثات محفوظة')} على الجهاز ده.`
   $('#chat-more').innerHTML =
     rows.length < state.chatTotal
       ? `<button class="btn btn-ghost btn-sm" data-act="chat-more">حمّل ${num(Math.min(40, state.chatTotal - rows.length))} كمان</button><span class="hint">عرض ${num(rows.length)} من ${num(state.chatTotal)}</span>`
@@ -638,7 +638,7 @@ function renderSearch() {
       </button>`
     })
     .join('')
-  $('#search-sub').textContent = `${count(state.searchTotal, 'رسالة فيها', 'رسالتان فيهما', 'رسائل فيها')} «${esc(state.searchQuery)}».`
+  $('#search-sub').textContent = `${count(state.searchTotal, 'رسالة فيها', 'رسالتين فيهم', 'رسائل فيها')} «${esc(state.searchQuery)}».`
   $('#search-more').innerHTML =
     rows.length < state.searchTotal
       ? `<button class="btn btn-ghost btn-sm" data-act="search-more">حمّل 30 كمان</button><span class="hint">عرض ${num(rows.length)} من ${num(state.searchTotal)}</span>`
@@ -667,7 +667,7 @@ function renderAutoView() {
   $('#auto-from').value = config.openFrom || '09:00'
   $('#auto-to').value = config.openTo || '23:00'
   $('#auto-closed').value = config.closedReply || ''
-  $('#auto-count').textContent = rules.length ? `${num(rules.length)} كلمة` : 'مفيش كلمات'
+  $('#auto-count').textContent = rules.length ? count(rules.length, 'كلمة', 'كلمتين', 'كلمات') : 'مفيش كلمات'
   // Say the state in one sentence that cannot be read two ways: rules saved but not switched on
   // means nothing is being sent, and the screen has to say exactly that.
   const stateLine = $('#auto-state')
@@ -676,11 +676,11 @@ function renderAutoView() {
     else stateLine.textContent = rules.length ? 'مقفول. الكلمات محفوظة، بس مفيش رد بيتبعت لحد ما تشغله.' : 'مقفول. مفيش رد بيتبعت لحد ما تشغله.'
   }
   $('#auto-sub').textContent = stats.total
-    ? `ردّ على ${num(stats.people)} رقم، ${num(stats.week)} رد في آخر أسبوع.`
+    ? `ردّ على ${count(stats.people, 'رقم', 'رقمين', 'أرقام')}، ${count(stats.week, 'رد', 'ردين', 'ردود')} في آخر أسبوع.`
     : 'لسه مردّش على حد.'
   const stopped = stats.stoppedRecent || []
   const stoppedCount = $('#auto-stopped-count')
-  if (stoppedCount) stoppedCount.textContent = stats.stopped ? `${num(stats.stopped)} رقم` : 'مفيش حد'
+  if (stoppedCount) stoppedCount.textContent = stats.stopped ? count(stats.stopped, 'رقم', 'رقمين', 'أرقام') : 'مفيش حد'
   const stoppedBox = $('#auto-stopped')
   if (stoppedBox) {
     stoppedBox.innerHTML = stopped.length
@@ -688,7 +688,7 @@ function renderAutoView() {
           .map(
             (row) => `<div class="item">
               <div class="item-body">
-                <div class="item-title">${esc(row.name || `+${row.phone}`)} <span class="pill pill-off">DNC</span></div>
+                <div class="item-title">${esc(row.name || `+${row.phone}`)} <span class="pill pill-off">ممنوع</span></div>
                 <div class="item-sub" style="direction:ltr;text-align:start">+${esc(row.phone)}</div>
                 <div class="item-sub">${esc(row.reason || '')} · ${esc(fmtDate(row.at))}</div>
               </div>
@@ -815,7 +815,7 @@ function renderThread() {
     : `<button class="btn btn-ghost btn-sm" data-act="thread-older">حمّل الأقدم</button>`
   const note = $('#thread-note')
   if (note && state.threadQuery) {
-    note.innerHTML = `<p class="thread-note">${count(state.threadTotal, 'رسالة فيها', 'رسالتان فيهما', 'رسائل فيها')} «${esc(state.threadQuery)}».</p>`
+    note.innerHTML = `<p class="thread-note">${count(state.threadTotal, 'رسالة فيها', 'رسالتين فيهم', 'رسائل فيها')} «${esc(state.threadQuery)}».</p>`
     renderReplyState()
     return
   }
@@ -907,7 +907,7 @@ async function loadContacts() {
     const from = data.total ? (data.page - 1) * data.limit + 1 : 0
     const to = Math.min(data.page * data.limit, data.total)
     $('#contacts-info').textContent = `${num(from)}–${num(to)} من ${num(data.total)}`
-    $('#contacts-sub').textContent = `${num(data.total)} رقم محفوظ في الحساب ده.`
+    $('#contacts-sub').textContent = `${count(data.total, 'رقم محفوظ', 'رقمين محفوظين', 'أرقام محفوظة')} في الحساب ده.`
     renderInvalidBanner(data.total)
     $('#c-prev').disabled = data.page <= 1
     $('#c-next').disabled = to >= data.total
@@ -980,7 +980,7 @@ function renderContacts() {
       return `<div class="item${picked ? ' is-picked' : ''}">
         <label class="pick-box"><input type="checkbox" data-act="pick-contact" data-id="${c.id}" ${picked ? 'checked' : ''} aria-label="تحديد" /></label>
         <div class="item-body">
-          <div class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">DNC</span>' : ''}</div>
+          <div class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">ممنوع</span>' : ''}</div>
           <div class="item-sub">+${esc(c.phone)}</div>
           ${c.dnc && c.dncReason ? `<div class="item-sub">${esc(c.dncReason)}</div>` : ''}
           ${meta ? `<div class="item-sub ar">${esc(meta)}</div>` : ''}
@@ -988,7 +988,7 @@ function renderContacts() {
         <div class="item-actions">
           <button data-act="contact-chat" data-id="${c.id}" data-phone="${esc(c.phone)}" data-name="${esc(c.name || '')}">المحادثة</button>
           <button data-act="edit-contact" data-id="${c.id}">تعديل</button>
-          <button data-act="toggle-dnc" data-id="${c.id}">${c.dnc ? 'إلغاء DNC' : 'DNC'}</button>
+          <button data-act="toggle-dnc" data-id="${c.id}">${c.dnc ? 'إلغاء' : 'منع'}</button>
         </div>
       </div>`
     })
@@ -1006,7 +1006,7 @@ function renderContactsSelBar() {
     return
   }
   el.innerHTML = `<div class="selbar">
-    <span class="selbar-count">محدد: ${count(n, 'رقم', 'رقمان', 'أرقام')}</span>
+    <span class="selbar-count">محدد: ${count(n, 'رقم', 'رقمين', 'أرقام')}</span>
     <div class="row-tight">
       <button class="btn btn-ghost btn-sm" data-act="pick-all">تحديد كل النتائج</button>
       <button class="btn btn-ghost btn-sm" data-act="pick-none">مسح التحديد</button>
@@ -1020,14 +1020,14 @@ async function deletePickedContacts() {
   if (!ids.length) return
   confirmSheet({
     title: 'مسح الأرقام المحددة',
-    text: `هيتشال ${count(ids.length, 'رقم', 'رقمان', 'أرقام')} من جهات الاتصال نهائي، ومن أي مجموعة أو وسم.`,
+    text: `هيتشال ${count(ids.length, 'رقم', 'رقمين', 'أرقام')} من جهات الاتصال نهائي، ومن أي مجموعة أو وسم.`,
     confirmLabel: `امسح ${num(ids.length)}`,
     danger: true,
     onConfirm: async () => {
       try {
         const r = await api('/api/contacts/delete', { method: 'POST', body: { ids } })
         state.selContacts.clear()
-        toast(`اتشال ${count(r.removed, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+        toast(`اتشال ${count(r.removed, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
         await loadContacts()
         loadLookups()
       } catch (err) {
@@ -1330,7 +1330,7 @@ function renderPicker() {
           (c) => `<label class="item pick">
             <input type="checkbox" data-act="toggle-pick" data-id="${c.id}" ${state.selected.has(c.id) ? 'checked' : ''} ${c.dnc ? 'disabled' : ''} />
             <span class="item-body">
-              <span class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">DNC</span>' : ''}</span>
+              <span class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">ممنوع</span>' : ''}</span>
               <span class="item-sub">+${esc(c.phone)}</span>
             </span>
           </label>`,
@@ -1353,7 +1353,7 @@ function renderPickerCount() {
   const usable = selected - blockedLoaded
   const el = $('#picker-count')
   el.textContent = selected
-    ? `محدد: ${count(usable, 'رقم', 'رقمان', 'أرقام')}${selected !== usable ? ` (منهم ${num(selected - usable)} في DNC)` : ''}`
+    ? `محدد: ${count(usable, 'رقم', 'رقمين', 'أرقام')}${selected !== usable ? ` (منهم ${count(selected - usable, 'رقم ممنوع', 'رقمين ممنوعين', 'أرقام ممنوعة')})` : ''}`
     : 'مفيش حد محدد'
   el.classList.toggle('has', selected > 0)
 }
@@ -1371,7 +1371,7 @@ function renderPlan() {
       state.readiness = data.readiness
       const r = data.readiness || { counts: {}, blocking: [], warnings: [] }
       $('#plan-summary').textContent = data.total
-        ? `${num(data.total)} مستلم · ${num(data.batchCount)} دفعة · ${num(data.batchSize)} في الدفعة`
+        ? `${count(data.total, 'مستلم', 'مستلمين', 'مستلمين', 'مستلم')} · ${count(data.batchCount, 'دفعة', 'دفعتين', 'دفعات')} · ${num(data.batchSize)} في الدفعة`
         : 'مفيش مستلمين مطابقين.'
       renderReadiness($('#readiness'), data.readiness, false)
       $('#msg-count').textContent = $('#message').value.trim() ? `${num($('#message').value.trim().length)} حرف` : ''
@@ -2135,7 +2135,7 @@ document.addEventListener('click', async (event) => {
     if (act === 'toggle-dnc') {
       const contact = state.contacts.find((c) => c.id === id)
       await api(`/api/contacts/${id}`, { method: 'PATCH', body: { dnc: !contact.dnc, dncReason: contact.dnc ? '' : 'ممنوع من الرسائل' } })
-      toast(contact.dnc ? 'اتشال من DNC.' : 'اتضاف لـ DNC.', 'ok')
+      toast(contact.dnc ? 'اتشال المنع.' : 'اتمنع من الرسائل.', 'ok')
       return loadContacts()
     }
     if (act === 'delete-contact') {
@@ -2273,7 +2273,7 @@ document.addEventListener('click', async (event) => {
         ids.forEach((id) => state.selected.add(id))
         renderPicker()
         renderPlan()
-        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
       } catch (err) {
         toast(err.message, 'err')
       }
@@ -2299,7 +2299,7 @@ document.addEventListener('click', async (event) => {
         const { ids } = await api(`/api/contacts/ids?${params}`)
         ids.forEach((cid) => state.selContacts.add(cid))
         renderContacts()
-        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمان', 'أرقام')}.`, 'ok')
+        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
       } catch (err) {
         toast(err.message, 'err')
       }
