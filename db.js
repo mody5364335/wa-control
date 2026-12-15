@@ -152,6 +152,15 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_phone, sent_at DESC);
 CREATE INDEX IF NOT EXISTS messages_sent_idx ON messages(sent_at DESC);
 
+-- Every word a message can be found by, so a search across all conversations reads an index
+-- instead of re-reading every message. The iOS engine has no full-text search module, so this
+-- is a plain table, which behaves the same on both engines.
+CREATE TABLE IF NOT EXISTS message_words (
+  message_id INTEGER NOT NULL,
+  word TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS message_words_idx ON message_words(word, message_id);
+
 -- Per conversation: what the list needs that the messages themselves do not say.
 CREATE TABLE IF NOT EXISTS chat_state (
   chat_phone TEXT PRIMARY KEY,
@@ -1188,6 +1197,7 @@ export function messagesStore(rows = []) {
       if (info.changes > 0) {
         added += 1
         if (row.direction === 'in') unread.run(row.phone)
+        indexMessageWords(info.lastInsertRowid, row.body)
       }
     }
     db.exec('COMMIT')
@@ -1201,10 +1211,13 @@ export function messagesStore(rows = []) {
 /** One row for a message this app sent, so the thread shows it without waiting for an echo. */
 export function messageStoreSent({ phone, jid = '', waId, body = '', kind = 'text', sentAt = null, status = 'sent', error = null, replyTo = null, replyBody = null }) {
   const at = sentAt || now()
-  db.prepare(
-    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, error, reply_to_id, reply_body, sent_at, created_at)
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, error, reply_to_id, reply_body, sent_at, created_at)
      VALUES (?, ?, ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(String(waId || `${phone}-${at}-out`), phone, jid, kind, body, status, error, replyTo, replyBody, at, now())
+    )
+    .run(String(waId || `${phone}-${at}-out`), phone, jid, kind, body, status, error, replyTo, replyBody, at, now())
+  if (info?.changes > 0) indexMessageWords(info.lastInsertRowid, body)
   return true
 }
 
@@ -1344,4 +1357,119 @@ export function chatExportRows(phone) {
   return db
     .prepare('SELECT sent_at AS at, direction, kind, body, status FROM messages WHERE chat_phone = ? ORDER BY sent_at ASC, id ASC')
     .all(String(phone))
-                                 }
+}
+
+/* ------------------------------------------------- search across all chats */
+
+/**
+ * The one form a word is stored and looked up in. Arabic writes the same word several ways -
+ * أ إ آ for the same letter, ة or ه at the end, ى or ي, and diacritics nobody types in a search -
+ * so both sides of the comparison go through this and the search stops caring which was used.
+ */
+const ARABIC_MARKS = /[\u0610-\u061A\u064B-\u0652\u0670\u06D6-\u06ED\u0640]/g
+
+export function normalizeWord(value) {
+  return String(value || '')
+    .replace(ARABIC_MARKS, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/[ىئ]/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
+    .toLowerCase()
+    .trim()
+}
+
+/** The words a message is findable by: at most eight, two characters or more, no repeats. */
+export function searchTokens(text) {
+  const seen = new Set()
+  for (const raw of String(text || '').split(/[^\p{L}\p{N}]+/u)) {
+    if (raw.length < 2) continue
+    const word = normalizeWord(raw).slice(0, 40)
+    if (word.length >= 2) seen.add(word)
+    if (seen.size >= 8) break
+  }
+  return [...seen]
+}
+
+let wordsInsert = null
+function indexMessageWords(messageId, body) {
+  if (!messageId) return
+  const words = searchTokens(body)
+  if (!words.length) return
+  if (!wordsInsert) wordsInsert = db.prepare('INSERT INTO message_words (message_id, word) VALUES (?, ?)')
+  for (const word of words) wordsInsert.run(Number(messageId), word)
+}
+
+/**
+ * Index messages that were stored before the index existed, a chunk at a time. Returns done:true
+ * when there is nothing left, so the caller can keep yielding to the app between chunks instead of
+ * holding the database for the whole backfill.
+ */
+export function searchIndexBackfill({ chunk = 400 } = {}) {
+  const mark = db.prepare("SELECT value FROM settings WHERE key = 'search_index_upto'").get()?.value
+  const from = Number(mark || 0)
+  const rows = db.prepare('SELECT id, body FROM messages WHERE id > ? ORDER BY id LIMIT ?').all(from, Math.min(Math.max(Number(chunk) || 400, 1), 2000))
+  if (!rows.length) return { indexed: 0, done: true, upto: from }
+  db.exec('BEGIN')
+  try {
+    for (const row of rows) indexMessageWords(row.id, row.body)
+    const upto = String(rows[rows.length - 1].id)
+    db.prepare("INSERT INTO settings (key, value) VALUES ('search_index_upto', ?) ON CONFLICT(key) DO UPDATE SET value = ?").run(upto, upto)
+    db.exec('COMMIT')
+    return { indexed: rows.length, done: rows.length < chunk, upto: rows[rows.length - 1].id }
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+}
+
+export function searchIndexState() {
+  const mark = Number(db.prepare("SELECT value FROM settings WHERE key = 'search_index_upto'").get()?.value || 0)
+  const total = db.prepare('SELECT COUNT(*) AS n FROM messages').get().n
+  const oldest = db.prepare('SELECT MIN(id) AS id FROM messages').get()?.id || 0
+  return { upto: mark, total, pending: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE id > ?').get(mark).n, oldest }
+}
+
+/**
+ * Every message in every conversation that matches, newest first, with the filters the list
+ * offers. The first word of the query matches as a prefix so a search fills in as it is typed;
+ * the rest have to match whole, which is what makes two words narrow the result instead of
+ * widening it.
+ */
+export function messagesSearch({ q = '', filter = '', groupId = null, limit = 40, page = 1 } = {}) {
+  const size = Math.min(Math.max(Number(limit) || 40, 1), 60)
+  const offset = (Math.max(Number(page) || 1, 1) - 1) * size
+  const tokens = searchTokens(q)
+  if (!tokens.length) return { total: 0, page: 1, limit: size, query: String(q || ''), messages: [] }
+
+  const filters = []
+  const filterParams = []
+  if (filter === 'unread') filters.push('EXISTS (SELECT 1 FROM chat_state s WHERE s.chat_phone = m.chat_phone AND s.unread > 0)')
+  if (filter === 'vip')
+    filters.push(
+      'm.chat_phone IN (SELECT c.phone FROM contacts c JOIN group_members gm ON gm.contact_id = c.id JOIN groups g ON g.id = gm.group_id WHERE g.vip = 1)',
+    )
+  if (filter === 'group' && groupId)
+    filters.push('m.chat_phone IN (SELECT c.phone FROM contacts c JOIN group_members gm ON gm.contact_id = c.id WHERE gm.group_id = ?)')
+  if (filter === 'group' && groupId) filterParams.push(Number(groupId))
+  const extra = filters.length ? ' AND ' + filters.join(' AND ') : ''
+
+  const head = tokens[0]
+  const rest = tokens.slice(1)
+  const restSql = rest.map(() => 'EXISTS (SELECT 1 FROM message_words w WHERE w.message_id = m.id AND w.word = ?)').join(' AND ')
+  const where = `FROM message_words h JOIN messages m ON m.id = h.message_id
+                 LEFT JOIN contacts c ON c.phone = m.chat_phone
+                 WHERE h.word >= ? AND h.word < ?${restSql ? ' AND ' + restSql : ''}${extra}`
+  const params = [head, head + '\uffff', ...rest, ...filterParams]
+
+  const total = db.prepare(`SELECT COUNT(*) AS n FROM (SELECT m.id ${where} GROUP BY m.id)`).get(...params).n
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.wa_id AS waId, m.chat_phone AS phone, IFNULL(c.name, '') AS name, m.direction, m.kind, m.body, m.sent_at AS at
+       ${where} GROUP BY m.id ORDER BY m.sent_at DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, size, offset)
+  return { total, page: Math.max(Number(page) || 1, 1), limit: size, query: String(q || ''), messages: rows }
+                                             }
