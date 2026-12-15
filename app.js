@@ -678,6 +678,25 @@ function renderAutoView() {
   $('#auto-sub').textContent = stats.total
     ? `ردّ على ${num(stats.people)} رقم، ${num(stats.week)} رد في آخر أسبوع.`
     : 'لسه مردّش على حد.'
+  const stopped = stats.stoppedRecent || []
+  const stoppedCount = $('#auto-stopped-count')
+  if (stoppedCount) stoppedCount.textContent = stats.stopped ? `${num(stats.stopped)} رقم` : 'مفيش حد'
+  const stoppedBox = $('#auto-stopped')
+  if (stoppedBox) {
+    stoppedBox.innerHTML = stopped.length
+      ? stopped
+          .map(
+            (row) => `<div class="item">
+              <div class="item-body">
+                <div class="item-title">${esc(row.name || `+${row.phone}`)} <span class="pill pill-off">DNC</span></div>
+                <div class="item-sub" style="direction:ltr;text-align:start">+${esc(row.phone)}</div>
+                <div class="item-sub">${esc(row.reason || '')} · ${esc(fmtDate(row.at))}</div>
+              </div>
+            </div>`,
+          )
+          .join('')
+      : '<div class="empty"><div class="empty-title">مفيش حد طلب وقف</div><div class="empty-hint">أي حد يكتب وقف أو إلغاء بيتحول هنا، وبيتوقف عنه أي إرسال، سواء الرد التلقائي شغال أو مقفول.</div></div>'
+  }
   const box = $('#auto-rules')
   if (!rules.length) {
     box.innerHTML =
@@ -963,6 +982,7 @@ function renderContacts() {
         <div class="item-body">
           <div class="item-title">${esc(c.name || 'بدون اسم')} ${c.dnc ? '<span class="pill pill-off">DNC</span>' : ''}</div>
           <div class="item-sub">+${esc(c.phone)}</div>
+          ${c.dnc && c.dncReason ? `<div class="item-sub">${esc(c.dncReason)}</div>` : ''}
           ${meta ? `<div class="item-sub ar">${esc(meta)}</div>` : ''}
         </div>
         <div class="item-actions">
