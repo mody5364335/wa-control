@@ -1560,7 +1560,7 @@ const CAMPAIGN_STARTABLE = ['draft', 'scheduled', 'paused']
  * if the run that already finished had failed. Those campaigns get their own outcome line instead.
  */
 function campaignOutcome(campaign, counts) {
-  const sent = `${num(counts.sent || 0)} رسالة اتبعتت`
+  const sent = `${count(counts.sent || 0, 'رسالة اتبعتت', 'رسالتين اتبعتوا', 'رسائل اتبعتت')}`
   if (campaign.status === 'running') return `<p class="hint">شغالة دلوقتي · ${num(counts.sent || 0)} من ${num(counts.total)} خلصوا</p>`
   if (campaign.status === 'completed')
     return `<p class="hint">خلصت${campaign.finished_at ? ` ${fmtTime(campaign.finished_at)}` : ''} · ${sent}</p>`
@@ -1575,12 +1575,19 @@ async function openCampaign(id) {
     const counts = campaign.counts || {}
     const canStart = CAMPAIGN_STARTABLE.includes(campaign.status) && (counts.pending || 0) > 0
     const pre = canStart ? await api(`/api/campaigns/${id}/preflight`).catch(() => null) : null
+    // Replies are only a question once something has actually gone out.
+    const replies = (counts.sent || 0) > 0 ? await api(`/api/campaigns/${id}/replies`).catch(() => null) : null
     openSheet(
       sheetShell({
         title: `${campaign.name} · ${label}`,
-        body: `<p class="summary">${num(counts.total)} مستلم · ${num(counts.sent || 0)} تم · ${num(counts.failed || 0)} فشل${
+        body: `<p class="summary">${count(counts.total, 'مستلم', 'مستلمين', 'مستلمين', 'مستلم')} · ${num(counts.sent || 0)} تم · ${num(counts.failed || 0)} فشل${
           counts.skipped ? ` · ${num(counts.skipped)} متخطي` : ''
         } · ${num(counts.pending || 0)} متبقي</p>
+          ${replies ? `<div class="camp-replies"><span>ردّوا: ${num(replies.replied)} من ${num(replies.total)}</span>${
+            replies.silent
+              ? `<button class="btn btn-ghost btn-sm" data-act="camp-followup" data-id="${campaign.id}">متابعة اللي مردّوش (${num(replies.silent)})</button>`
+              : '<span class="hint">الكل رد</span>'
+          }</div>` : ''}
           ${pre ? '<div id="camp-checks"></div>' : campaignOutcome(campaign, counts)}
           <div class="list" style="max-height:46vh;overflow:auto;margin-top:10px">${recipients
             .map((r) => {
@@ -2471,6 +2478,44 @@ document.addEventListener('click', async (event) => {
       return loadCampaigns()
     }
     if (act === 'campaign-open') return openCampaign(id)
+    if (act === 'camp-followup') {
+      try {
+        const data = await api(`/api/campaigns/${id}/replies`)
+        const silent = data.silentPeople || []
+        openSheet(
+          sheetShell({
+            title: 'متابعة اللي مردّوش',
+            body: `<p class="summary">اتبعتت الحملة لـ ${count(silent.length, 'رقم', 'رقمين', 'أرقام')} ومفيش رد منهم. المتابعة بتتحفظ كحملة مسودة، ومش بتتبعت لحد ما تفتحها وتشغّلها بنفسك.</p>
+              <div class="list" style="max-height:34vh;overflow:auto;margin:10px 0">${silent
+                .map(
+                  (r) => `<div class="item"><div class="item-body">
+                    <div class="item-title">${esc(r.name || '—')}</div>
+                    <div class="item-sub" style="direction:ltr;text-align:start">+${esc(r.phone)}</div>
+                  </div></div>`,
+                )
+                .join('')}</div>
+              <label>رسالة المتابعة<textarea id="fu-message" class="field" rows="3" placeholder="مثال: لو محتاج أي حاجة مننا قولّي."></textarea></label>`,
+            foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" data-act="camp-followup-save" data-id="${id}">احفظها كحملة</button>`,
+          }),
+        )
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
+    if (act === 'camp-followup-save') {
+      const message = ($('#fu-message')?.value || '').trim()
+      if (!message) return toast('اكتب رسالة المتابعة.', 'err')
+      try {
+        const out = await api(`/api/campaigns/${id}/followup`, { method: 'POST', body: { message } })
+        closeSheet()
+        toast(`اتحفظت حملة مسودة لـ ${count(out.recipients, 'رقم', 'رقمين', 'أرقام')}. افتحها من الحملات وشغّلها لما تكون جاهز.`, 'ok')
+        loadCampaigns()
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
     if (act === 'campaign-delete') {
       return confirmSheet({
         title: 'حذف الحملة',
