@@ -70,7 +70,7 @@ import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
 export const VERSION = '1.0.15'
-export const BUILD = '19'
+export const BUILD = '20'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
