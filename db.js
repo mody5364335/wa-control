@@ -161,13 +161,44 @@ CREATE TABLE IF NOT EXISTS message_words (
 );
 CREATE INDEX IF NOT EXISTS message_words_idx ON message_words(word, message_id);
 
+-- The automatic reply: what he wrote, what it answers, and one row per incoming message the
+-- automation has already considered so the same message can never be answered twice.
+CREATE TABLE IF NOT EXISTS auto_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  keyword TEXT NOT NULL,
+  word TEXT NOT NULL,
+  reply TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auto_rules_word_idx ON auto_rules(word);
+
+CREATE TABLE IF NOT EXISTS auto_handled (
+  message_id TEXT PRIMARY KEY,
+  phone TEXT NOT NULL,
+  action TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auto_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  rule_id INTEGER,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auto_log_phone_idx ON auto_log(phone, at DESC);
+
 -- Per conversation: what the list needs that the messages themselves do not say.
 CREATE TABLE IF NOT EXISTS chat_state (
   chat_phone TEXT PRIMARY KEY,
   unread INTEGER NOT NULL DEFAULT 0,
   last_read_at TEXT,
   archived INTEGER NOT NULL DEFAULT 0,
-  pinned INTEGER NOT NULL DEFAULT 0
+  pinned INTEGER NOT NULL DEFAULT 0,
+  auto_off INTEGER NOT NULL DEFAULT 0
 );
 `
 
@@ -244,6 +275,7 @@ function migrateChatColumns(conn) {
   add('messages', 'reply_to_id', 'reply_to_id TEXT')
   add('messages', 'reply_body', 'reply_body TEXT')
   add('chat_state', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0')
+  add('chat_state', 'auto_off', 'auto_off INTEGER NOT NULL DEFAULT 0')
 }
 
 export function closeDatabase() {
@@ -847,6 +879,16 @@ const DEFAULT_SETTINGS = {
   maxPerDay: 500,
   // Pull the contacts WhatsApp knows for this number when the account opens.
   syncContacts: true,
+  // The automatic reply is off until he sets it up and switches it on himself.
+  autoReply: {
+    enabled: false,
+    rateHours: 12,
+    useHours: false,
+    openFrom: '09:00',
+    openTo: '23:00',
+    days: [0, 1, 2, 3, 4, 5, 6],
+    closedReply: '',
+  },
 }
 
 export function settingsGet() {
@@ -1523,4 +1565,258 @@ export function messagesSearch({ q = '', filter = '', groupId = null, limit = 40
     )
     .all(...params, size, offset)
   return { total, page: Math.max(Number(page) || 1, 1), limit: size, query: String(q || ''), messages: rows }
+}
+
+/* ------------------------------------------------------------ auto reply */
+
+export function autoRules() {
+  return db
+    .prepare('SELECT id, keyword, word, reply, enabled, created_at AS createdAt, updated_at AS updatedAt FROM auto_rules ORDER BY id')
+    .all()
+    .map((r) => ({ ...r, enabled: !!r.enabled }))
+}
+
+export function autoRuleCreate({ keyword = '', reply = '' } = {}) {
+  const text = String(keyword || '').trim()
+  const body = String(reply || '').trim()
+  if (!text || !body) throw Object.assign(new Error('اكتب الكلمة والرد.'), { statusCode: 400 })
+  const word = searchTokens(text)[0] || normalizeWord(text)
+  if (!word) throw Object.assign(new Error('الكلمة مش واضحة.'), { statusCode: 400 })
+  const ts = now()
+  const info = db
+    .prepare('INSERT INTO auto_rules (keyword, word, reply, enabled, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)')
+    .run(text.slice(0, 60), word, body.slice(0, 2000), ts, ts)
+  return { id: Number(info.lastInsertRowid), keyword: text, word, reply: body, enabled: true }
+}
+
+export function autoRuleUpdate(id, patch = {}) {
+  const row = db.prepare('SELECT * FROM auto_rules WHERE id = ?').get(Number(id))
+  if (!row) throw Object.assign(new Error('القاعدة مش موجودة.'), { statusCode: 404 })
+  const keyword = patch.keyword !== undefined ? String(patch.keyword).trim().slice(0, 60) : row.keyword
+  const reply = patch.reply !== undefined ? String(patch.reply).trim().slice(0, 2000) : row.reply
+  const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : row.enabled
+  const word = patch.keyword !== undefined ? searchTokens(keyword)[0] || normalizeWord(keyword) : row.word
+  db.prepare('UPDATE auto_rules SET keyword = ?, word = ?, reply = ?, enabled = ?, updated_at = ? WHERE id = ?').run(
+    keyword,
+    word,
+    reply,
+    enabled,
+    now(),
+    Number(id),
+  )
+  return { id: Number(id), keyword, word, reply, enabled: !!enabled }
+}
+
+export function autoRuleDelete(id) {
+  db.prepare('DELETE FROM auto_rules WHERE id = ?').run(Number(id))
+  return { deleted: true }
+}
+
+/** Has this incoming message already been considered? The whole replay guard rests on this. */
+export function autoHandled(messageId) {
+  if (!messageId) return null
+  return db.prepare('SELECT message_id AS messageId, phone, action, at FROM auto_handled WHERE message_id = ?').get(String(messageId)) || null
+}
+
+export function autoHandledMark(messageId, phone, action) {
+  if (!messageId) return false
+  db.prepare('INSERT OR IGNORE INTO auto_handled (message_id, phone, action, at) VALUES (?, ?, ?, ?)').run(String(messageId), String(phone || ''), String(action || 'skipped'), now())
+  return true
+}
+
+export function autoLogAdd({ phone, ruleId = null, kind = 'keyword', body = '' } = {}) {
+  db.prepare('INSERT INTO auto_log (phone, rule_id, kind, body, at) VALUES (?, ?, ?, ?, ?)').run(String(phone), ruleId === null ? null : Number(ruleId), String(kind), String(body), now())
+}
+
+/** When this contact last had an automatic reply, so the 12-hour limit is per person. */
+export function autoLastReplyAt(phone) {
+  return db.prepare('SELECT at FROM auto_log WHERE phone = ? ORDER BY at DESC LIMIT 1').get(String(phone))?.at || null
+}
+
+export function autoStats() {
+  const total = db.prepare('SELECT COUNT(*) AS n FROM auto_log').get().n
+  const people = db.prepare('SELECT COUNT(DISTINCT phone) AS n FROM auto_log').get().n
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+  const week = db.prepare('SELECT COUNT(*) AS n FROM auto_log WHERE at >= ?').get(since).n
+  const silenced = db.prepare('SELECT COUNT(*) AS n FROM chat_state WHERE auto_off = 1').get().n
+  return { total, people, week, silenced }
+}
+
+export function chatSetAutoOff(phone, off) {
+  const value = off ? 1 : 0
+  db.prepare('INSERT INTO chat_state (chat_phone, auto_off) VALUES (?, ?) ON CONFLICT(chat_phone) DO UPDATE SET auto_off = ?').run(String(phone), value, value)
+  return { phone: String(phone), autoOff: !!off }
+}
+
+export function chatAutoOff(phone) {
+  return !!db.prepare('SELECT auto_off FROM chat_state WHERE chat_phone = ?').get(String(phone))?.auto_off
+}
+
+/** Mark a number as do-not-contact from inside the app, creating the contact if he has none. */
+export function contactStopByPhone(phone, reason = '') {
+  const clean = String(phone || '').replace(/\D/g, '')
+  if (!clean) return null
+  const ts = now()
+  const existing = db.prepare('SELECT id, dnc FROM contacts WHERE phone = ?').get(clean)
+  if (existing) {
+    if (!existing.dnc) db.prepare('UPDATE contacts SET dnc = 1, dnc_at = ?, dnc_reason = ?, updated_at = ? WHERE id = ?').run(ts, String(reason || ''), ts, existing.id)
+    return { id: existing.id, phone: clean, created: false }
+  }
+  const info = db
+    .prepare('INSERT INTO contacts (phone, name, source, source_detail, dnc, dnc_at, dnc_reason, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)')
+    .run(clean, '', 'whatsapp', 'وقف الرسائل', ts, String(reason || ''), ts, ts)
+  return { id: Number(info.lastInsertRowid), phone: clean, created: true }
+}
+
+/* ============================================================ auto reply */
+
+
+/** Words that mean "stop messaging me". Matched on the normalised text, before anything else. */
+const STOP_WORDS = ['وقف', 'ايقاف', 'الغاء', 'الغي', 'الغى', 'بلاش', 'ابطال', 'مش عايز', 'مش عاوز', 'وقف الرسائل']
+
+/** Words that mean "I want a person". Matched after the stop words, never before them. */
+const ESCAPE_WORDS = ['موظف', 'موظفه', 'بشري', 'حد يرد', 'اتكلم مع حد', 'مسؤول', 'مدير', 'حد من الفريق', 'خدمه العملاء']
+
+const normalise = (text) => String(text || '')
+  .split(/[^\p{L}\p{N}]+/u)
+  .map(normalizeWord)
+  .filter(Boolean)
+  .join(' ')
+
+const hasPhrase = (text, phrase) => ` ${text} `.includes(` ${phrase} `)
+
+const matchAny = (text, list) => list.find((phrase) => hasPhrase(text, phrase)) || null
+
+const insideHours = (config, now = new Date()) => {
+  if (!config.useHours) return true
+  const days = Array.isArray(config.days) ? config.days : [0, 1, 2, 3, 4, 5, 6]
+  if (!days.includes(now.getDay())) return false
+  const minutes = now.getHours() * 60 + now.getMinutes()
+  const parse = (value, fallback) => {
+    const [h, m] = String(value || '').split(':')
+    const hours = Number(h)
+    const mins = Number(m)
+    if (!Number.isFinite(hours)) return fallback
+    return hours * 60 + (Number.isFinite(mins) ? mins : 0)
+  }
+  const from = parse(config.openFrom, 9 * 60)
+  const to = parse(config.openTo, 23 * 60)
+  return from <= to ? minutes >= from && minutes < to : minutes >= from || minutes < to
+}
+
+/**
+ * The rule a message hits, if any. Both sides go through the same forms, so a rule written منيو
+ * answers a message that says المنيو, and a message word that only starts with the rule word
+ * counts too: منيو answers منيوهات.
+ */
+function matchingRule(text) {
+  const tokens = text.split(' ').filter(Boolean).map((token) => wordForms(token))
+  for (const rule of autoRules()) {
+    if (!rule.enabled) continue
+    const forms = wordForms(rule.word)
+    if (!forms.length) continue
+    const hit = tokens.some((tokenForms) => tokenForms.some((t) => forms.some((form) => t === form || t.startsWith(form))))
+    if (hit) return rule
+  }
+  return null
+}
+
+/**
+ * What to do about one incoming message. `messageId` is the WhatsApp id: it is what makes a
+ * replayed batch inert, so it must be the real id and not a generated one.
+ */
+export function decideAutoReply({ messageId, phone, body, sentAt = null, now = new Date() } = {}) {
+  const config = settingsGet().autoReply || {}
+  const text = normalise(body)
+
+  // Seen before: a reconnect or a re-delivered batch stops here.
+  if (autoHandled(messageId)) return { action: 'replay' }
+
+  // A message WhatsApp hands over long after it was written is not a message waiting for an
+  // answer. Without this, a reconnect that replays an old batch would answer week-old questions.
+  if (sentAt && now.getTime() - new Date(sentAt).getTime() > 15 * 60 * 1000) {
+    autoHandledMark(messageId, phone, 'stale')
+    return { action: 'stale' }
+  }
+
+  if (!config.enabled) {
+    autoHandledMark(messageId, phone, 'off')
+    return { action: 'off' }
+  }
+
+  const contact = contactByPhone(phone)
+  if (contact?.dnc) {
+    autoHandledMark(messageId, phone, 'dnc')
+    return { action: 'dnc' }
+  }
+
+  // A stop request silences first and answers nothing, ever.
+  const stop = matchAny(text, STOP_WORDS)
+  if (stop) {
+    contactStopByPhone(phone, `طلب وقف الرسائل: ${stop}`)
+    chatSetAutoOff(phone, true)
+    autoHandledMark(messageId, phone, 'optout')
+    return { action: 'optout', word: stop, notice: `+${phone} طلب وقف الرسائل، اتحول لـ DNC.` }
+  }
+
+  if (chatAutoOff(phone)) {
+    autoHandledMark(messageId, phone, 'silenced')
+    return { action: 'silenced' }
+  }
+
+  const escape = matchAny(text, ESCAPE_WORDS)
+  if (escape) {
+    chatSetAutoOff(phone, true)
+    autoHandledMark(messageId, phone, 'human')
+    return { action: 'human', word: escape, notice: `+${phone} طلب حد من الفريق، الرد التلقائي وقف للمحادثة دي.` }
+  }
+
+  const last = autoLastReplyAt(phone)
+  const hours = Number(config.rateHours) || 12
+  if (last && now.getTime() - new Date(last).getTime() < hours * 60 * 60 * 1000) {
+    autoHandledMark(messageId, phone, 'rate')
+    return { action: 'rate' }
+  }
+
+  if (!insideHours(config, now)) {
+    const reply = String(config.closedReply || '').trim()
+    if (!reply) {
+      autoHandledMark(messageId, phone, 'closed')
+      return { action: 'closed' }
+    }
+    autoHandledMark(messageId, phone, 'closed-reply')
+    return { action: 'reply', kind: 'closed', reply, ruleId: null }
+  }
+
+  const hit = matchingRule(text)
+  if (hit) {
+    autoHandledMark(messageId, phone, 'rule')
+    return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
+  }
+
+  autoHandledMark(messageId, phone, 'none')
+  return { action: 'none' }
+}
+
+/** What a given text would get right now, without touching any state: the test box uses this. */
+export function previewAutoReply({ phone = '200000000000', body = '', now = new Date() } = {}) {
+  const config = settingsGet().autoReply || {}
+  const text = normalise(body)
+  if (!config.enabled) return { action: 'off', note: 'الرد التلقائي مقفول.' }
+  const contact = contactByPhone(phone)
+  if (contact?.dnc) return { action: 'dnc', note: 'الرقم في DNC، مش هيترد عليه.' }
+  const stop = matchAny(text, STOP_WORDS)
+  if (stop) return { action: 'optout', word: stop, note: 'هيتحول لـ DNC ومش هيترد عليه.' }
+  const escape = matchAny(text, ESCAPE_WORDS)
+  if (escape) return { action: 'human', word: escape, note: 'هيتوقف الرد التلقائي للمحادثة دي، ومش هيتقاله حاجة.' }
+  const last = autoLastReplyAt(phone)
+  const hours = Number(config.rateHours) || 12
+  if (last && now.getTime() - new Date(last).getTime() < hours * 60 * 60 * 1000) return { action: 'rate', note: 'اترد عليه تلقائي قبل كده في آخر ' + hours + ' ساعة.' }
+  if (!insideHours(config, now)) {
+    const reply = String(config.closedReply || '').trim()
+    return reply ? { action: 'reply', kind: 'closed', reply } : { action: 'closed', note: 'بره المواعيد ومفيش رد للمواعيد.' }
+  }
+  const hit = matchingRule(text)
+  if (hit) return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
+  return { action: 'none', note: 'مفيش كلمة متطابقة.' }
 }
