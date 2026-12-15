@@ -739,3 +739,33 @@ details.adv > #readiness { padding-bottom: 14px; }
 .tab-badge { top: 4px; inset-inline-end: calc(50% - 18px); transform: none; }
 
 .stat-label, .stat-value, .stat-sub { text-align: right; direction: rtl; unicode-bidi: isolate; }
+
+/* in-thread search */
+.thread-search { display: flex; gap: 8px; align-items: center; padding: 0 0 8px; }
+.thread-search .field { background: var(--panel); }
+.bubble-text mark { background: #ffe9a8; color: inherit; border-radius: 3px; padding: 0 1px; }
+.bubble.mine .bubble-text mark { background: #f3d36b; color: #10233f; }
+
+/* the recipient toolbar: one line, actions at the start, the count at the end */
+.picker-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 4px; flex-wrap: wrap; }
+.picker-tools .picker-count { margin: 0; }
+
+/* the log's three stat cards and its filter grid, made to line up */
+.stats-3 .stat { min-height: 70px; }
+.stats-3 .stat-value { font-size: 22px; }
+.filters select:nth-of-type(3) { grid-column: 1 / -1; }
+
+/* ------------------------------------------------------- section headers */
+/* Title and its action on one line on the phone; the subtitle sits under the title. */
+.view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.view-head > div:first-child { flex: 1 1 auto; min-width: 0; }
+.head-actions { margin-top: 0; flex: 0 0 auto; align-self: center; }
+@media (max-width: 899px) {
+  .view-head .head-actions .btn { padding: 8px 12px; font-size: 13px; }
+  .view-head { padding: 6px 0 12px; }
+}
+
+/* empty states that say what to do next instead of one grey line */
+.empty { padding: 26px 10px; text-align: center; }
+.empty-title { font-size: 14.5px; font-weight: 600; color: var(--text-2); }
+.empty-hint { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.55; max-width: 34ch; margin-inline: auto; }
