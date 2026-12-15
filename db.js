@@ -204,6 +204,7 @@ export function openDatabase(file) {
   handle.exec('PRAGMA foreign_keys = ON')
   handle.exec(SCHEMA)
   migrateChatColumns(handle)
+  migrateSearchIndex(handle)
   return handle
 }
 
@@ -212,6 +213,18 @@ export function openDatabase(file) {
  * them exactly as they were. Adding a column is the only change so far that a running install
  * needs, so it is done by looking rather than by a version number.
  */
+function migrateSearchIndex(conn) {
+  try {
+    const version = conn.prepare("SELECT value FROM settings WHERE key = 'search_index_version'").get()?.value
+    if (String(version || '') === '3') return
+    conn.exec('DELETE FROM message_words')
+    conn.exec("INSERT INTO settings (key, value) VALUES ('search_index_upto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")
+    conn.exec("INSERT INTO settings (key, value) VALUES ('search_index_version', '3') ON CONFLICT(key) DO UPDATE SET value = '3'")
+  } catch (err) {
+    console.log(`[db] search index version check failed: ${err?.message || err}`)
+  }
+}
+
 function migrateChatColumns(conn) {
   const add = (table, column, ddl) => {
     let cols = []
@@ -1393,13 +1406,40 @@ export function searchTokens(text) {
   return [...seen]
 }
 
+/**
+ * The forms a word is findable by. Nobody types the article when they search, and ال sits on the
+ * front of a large share of Arabic words, so الضهر and ضهر have to find each other. A word is
+ * stored under its own form and under the form without a leading ال, and وال / بال the same way,
+ * because those two letters there can only be a prefix on top of the article. A bare leading و or
+ * ب is not stripped: بيت would become يت and match words it has nothing to do with.
+ */
+export function wordForms(word) {
+  const value = String(word || '')
+  const forms = new Set()
+  if (!value) return []
+  forms.add(value)
+  if (value.length >= 5 && value.startsWith('ال')) forms.add(value.slice(2))
+  if (value.length >= 6 && /^(وال|بال|كال|فال)/.test(value)) forms.add(value.slice(3))
+  // و on its own is almost always the conjunction, so وبكرة is also indexed as بكرة. ب is not
+  // stripped alone: it is a root letter in بيت and باب and بريد far more often than a prefix.
+  if (value.length >= 5 && value.startsWith('و')) forms.add(value.slice(1))
+  return [...forms].filter((form) => form.length >= 3)
+}
+
 let wordsInsert = null
 function indexMessageWords(messageId, body) {
   if (!messageId) return
   const words = searchTokens(body)
   if (!words.length) return
   if (!wordsInsert) wordsInsert = db.prepare('INSERT INTO message_words (message_id, word) VALUES (?, ?)')
-  for (const word of words) wordsInsert.run(Number(messageId), word)
+  const seen = new Set()
+  for (const word of words) {
+    for (const form of wordForms(word)) {
+      if (seen.has(form)) continue
+      seen.add(form)
+      wordsInsert.run(Number(messageId), form)
+    }
+  }
 }
 
 /**
@@ -1456,13 +1496,24 @@ export function messagesSearch({ q = '', filter = '', groupId = null, limit = 40
   if (filter === 'group' && groupId) filterParams.push(Number(groupId))
   const extra = filters.length ? ' AND ' + filters.join(' AND ') : ''
 
-  const head = tokens[0]
-  const rest = tokens.slice(1)
-  const restSql = rest.map(() => 'EXISTS (SELECT 1 FROM message_words w WHERE w.message_id = m.id AND w.word = ?)').join(' AND ')
+  const headForms = wordForms(tokens[0])
+  if (!headForms.length) return { total: 0, page: 1, limit: size, query: String(q || ''), messages: [] }
+  const headSql = headForms.map(() => '(h.word >= ? AND h.word < ?)').join(' OR ')
+  const headParams = headForms.flatMap((form) => [form, form + '\uffff'])
+  const restSql = tokens
+    .slice(1)
+    .map((token) => {
+      const forms = wordForms(token)
+      if (!forms.length) return ''
+      return `EXISTS (SELECT 1 FROM message_words w WHERE w.message_id = m.id AND w.word IN (${forms.map(() => '?').join(',')}))`
+    })
+    .filter(Boolean)
+    .join(' AND ')
+  const restParams = tokens.slice(1).flatMap((token) => wordForms(token))
   const where = `FROM message_words h JOIN messages m ON m.id = h.message_id
                  LEFT JOIN contacts c ON c.phone = m.chat_phone
-                 WHERE h.word >= ? AND h.word < ?${restSql ? ' AND ' + restSql : ''}${extra}`
-  const params = [head, head + '\uffff', ...rest, ...filterParams]
+                 WHERE (${headSql})${restSql ? ' AND ' + restSql : ''}${extra}`
+  const params = [...headParams, ...restParams, ...filterParams]
 
   const total = db.prepare(`SELECT COUNT(*) AS n FROM (SELECT m.id ${where} GROUP BY m.id)`).get(...params).n
   const rows = db
@@ -1472,4 +1523,4 @@ export function messagesSearch({ q = '', filter = '', groupId = null, limit = 40
     )
     .all(...params, size, offset)
   return { total, page: Math.max(Number(page) || 1, 1), limit: size, query: String(q || ''), messages: rows }
-                                             }
+}
