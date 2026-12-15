@@ -2938,7 +2938,7 @@ const lockUi = { pin: '', resolve: null, state: { enabled: false, hasPin: false,
 function renderLockDots() {
   const el = $('#lock-dots')
   if (!el) return
-  el.innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < lockUi.pin.length ? '' : 'empty'}"></i>`).join('')
+  el.innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < lockUi.pin.length ? '' : 'dot-off'}"></i>`).join('')
 }
 
 /** Covers the screen with an opaque sheet until the PIN comes back right. */
