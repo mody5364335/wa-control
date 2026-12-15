@@ -810,3 +810,24 @@ details.adv > #readiness { padding-bottom: 14px; }
 .empty { padding: 26px 10px; text-align: center; }
 .empty-title { font-size: 14.5px; font-weight: 600; color: var(--text-2); }
 .empty-hint { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.55; max-width: 34ch; margin-inline: auto; }
+
+/* ---------------------------------------------------- search across chats */
+
+.search-box { padding: 10px 12px 0; }
+.search-filters { padding: 0 12px 10px; }
+.search-row {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: start;
+  padding: 11px 12px; border: 0; border-top: 1px solid var(--line-soft); background: none; cursor: pointer;
+}
+.search-row:first-child { border-top: 0; }
+.search-row:active { background: #f6f8f9; }
+.search-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.search-name { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.search-time { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.search-body {
+  font-size: 13.5px; color: var(--text-2); line-height: 1.5;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.search-body mark { background: #fdf0b8; color: inherit; border-radius: 3px; padding: 0 1px; }
+.search-foot { font-size: 11.5px; color: var(--faint); }
+.search-mine { color: var(--faint); font-size: 12.5px; }
