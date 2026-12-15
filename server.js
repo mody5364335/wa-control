@@ -79,8 +79,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.21'
-export const BUILD = '28'
+export const VERSION = '1.0.22'
+export const BUILD = '29'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -1084,6 +1084,21 @@ app.get('/api/campaigns/:id', (req, res) => {
   if (!campaign) return res.status(404).json({ error: 'الحملة مش موجودة.' })
   res.json({ campaign, recipients: camp.campaignRecipients(Number(req.params.id), { status: req.query.status || '', q: req.query.q || '' }) })
 })
+
+app.get('/api/campaigns/:id/replies', (req, res) => {
+  const data = camp.campaignReplies(Number(req.params.id))
+  if (!data) return res.status(404).json({ error: 'الحملة مش موجودة.' })
+  res.json(data)
+})
+
+/** Builds the follow-up as a draft campaign for the people who did not answer. It never sends. */
+app.post('/api/campaigns/:id/followup', wrap(async (req, res) => {
+  const out = camp.campaignFollowupDraft(Number(req.params.id), {
+    message: String(req.body?.message || ''),
+    name: String(req.body?.name || ''),
+  })
+  res.json({ ok: true, ...out })
+}))
 
 app.get('/api/campaigns/:id/preflight', (req, res) => {
   const campaign = camp.campaignGet(Number(req.params.id))
