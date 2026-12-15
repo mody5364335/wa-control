@@ -131,6 +131,9 @@
       <section class="view" data-view="chats">
         <header class="view-head">
           <div><h1>المحادثات</h1><p id="chats-sub">—</p></div>
+          <div class="head-actions">
+            <button class="btn btn-ghost" data-act="search-open">بحث في الرسائل</button>
+          </div>
         </header>
         <div class="card chat-card">
           <div class="chat-search">
@@ -138,6 +141,31 @@
           </div>
           <div id="chat-list" class="chat-list"></div>
           <div id="chat-more" class="list-foot"></div>
+        </div>
+      </section>
+
+      <section class="view" data-view="search">
+        <header class="view-head">
+          <div><h1>البحث في الرسائل</h1><p id="search-sub">ابحث في كل المحادثات مرة واحدة.</p></div>
+          <div class="head-actions">
+            <button class="btn btn-ghost" data-act="nav" data-view="chats">رجوع</button>
+          </div>
+        </header>
+        <div class="card">
+          <div class="search-box">
+            <input id="m-search" class="field" placeholder="كلمة في أي محادثة" inputmode="search" />
+          </div>
+          <div class="filters search-filters">
+            <select id="s-filter" class="field slim">
+              <option value="">كل الرسائل</option>
+              <option value="unread">غير مقروءة</option>
+              <option value="vip">VIP</option>
+              <option value="group">مجموعة</option>
+            </select>
+            <select id="s-group" class="field slim" hidden></select>
+          </div>
+          <div id="search-list" class="list"></div>
+          <div id="search-more" class="list-foot"></div>
         </div>
       </section>
 
