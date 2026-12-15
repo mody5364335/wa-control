@@ -130,6 +130,33 @@ CREATE TABLE IF NOT EXISTS campaign_recipients (
   UNIQUE(campaign_id, contact_id)
 );
 CREATE INDEX IF NOT EXISTS cr_campaign_idx ON campaign_recipients(campaign_id, status);
+
+-- What actually came in and went out on this number. WhatsApp keeps the truth; this table keeps
+-- what this account has seen, so a thread can be read inside the app. A message is identified by
+-- its WhatsApp id, which is what makes the history sync and a live event store the same row once.
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  wa_id TEXT NOT NULL UNIQUE,
+  chat_phone TEXT NOT NULL,
+  chat_jid TEXT NOT NULL DEFAULT '',
+  direction TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'text',
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT,
+  error TEXT,
+  sent_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_phone, sent_at DESC);
+CREATE INDEX IF NOT EXISTS messages_sent_idx ON messages(sent_at DESC);
+
+-- Per conversation: what the list needs that the messages themselves do not say.
+CREATE TABLE IF NOT EXISTS chat_state (
+  chat_phone TEXT PRIMARY KEY,
+  unread INTEGER NOT NULL DEFAULT 0,
+  last_read_at TEXT,
+  archived INTEGER NOT NULL DEFAULT 0
+);
 `
 
 /* ----------------------------------------------------------- open / close */
@@ -1032,3 +1059,211 @@ export function migrateLegacyJson() {
 
   return { migrated: true, contacts, groups, templates: legacyTemplates.length }
 }
+
+/* ------------------------------------------------------------------ chats */
+
+/** The most rows a chat list or a thread page may return in one request. */
+export const CHAT_PAGE_MAX = 60
+export const THREAD_PAGE_MAX = 120
+
+const messageKind = (m = {}) => {
+  if (m.conversation || m.extendedTextMessage) return 'text'
+  if (m.imageMessage) return 'image'
+  if (m.videoMessage) return 'video'
+  if (m.audioMessage) return 'audio'
+  if (m.documentMessage) return 'document'
+  if (m.stickerMessage) return 'sticker'
+  if (m.locationMessage) return 'location'
+  if (m.contactMessage || m.contactsArrayMessage) return 'contact'
+  return 'other'
+}
+
+const messageText = (m = {}) => {
+  if (typeof m.conversation === 'string') return m.conversation
+  const extended = m.extendedTextMessage?.text
+  if (typeof extended === 'string') return extended
+  for (const key of ['imageMessage', 'videoMessage', 'documentMessage']) {
+    const caption = m[key]?.caption
+    if (typeof caption === 'string' && caption) return caption
+  }
+  return ''
+}
+
+/**
+ * Read a WhatsApp message object into the one row this app stores.
+ *
+ * Only a one-to-one conversation with a real number is kept: a group, a broadcast list or a
+ * status post is not a chat between the account and a person, and this screen is about people.
+ * A lid address is never stored as a number, exactly like the contact import.
+ */
+export function messageFromBaileys(msg = {}) {
+  const key = msg.key || {}
+  const fromMe = !!key.fromMe
+  const candidates = fromMe ? [key.remoteJid] : [key.remoteJid, key.remoteJidAlt, key.senderPn]
+  const phoneJid = candidates.find((jid) => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net'))
+  if (!phoneJid) return null
+  const phone = phoneJid.split('@')[0].replace(/\D/g, '')
+  if (!isPlausiblePhone(phone)) return null
+  const body = messageText(msg.message || {})
+  const kind = messageKind(msg.message || {})
+  const seconds = Number(msg.messageTimestamp) || 0
+  const at = new Date((seconds || Math.floor(Date.now() / 1000)) * 1000).toISOString()
+  return {
+    waId: key.id || `${phone}-${at}-${fromMe ? 'out' : 'in'}`,
+    phone,
+    jid: phoneJid,
+    direction: fromMe ? 'out' : 'in',
+    kind,
+    body: body || (kind === 'text' ? '' : `[${kind}]`),
+    sentAt: at,
+    status: fromMe ? 'sent' : null,
+  }
+}
+
+/** Store messages in one transaction, ignoring ones already stored (the same WhatsApp id). */
+export function messagesStore(rows = []) {
+  if (!rows.length) return { added: 0 }
+  const ts = now()
+  const stmt = db.prepare(
+    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, sent_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const unread = db.prepare('INSERT INTO chat_state (chat_phone, unread) VALUES (?, 1) ON CONFLICT(chat_phone) DO UPDATE SET unread = unread + 1')
+  let added = 0
+  db.exec('BEGIN')
+  try {
+    for (const row of rows) {
+      if (!row) continue
+      const info = stmt.run(row.waId, row.phone, row.jid || '', row.direction, row.kind || 'text', row.body || '', row.status || null, row.sentAt, ts)
+      if (info.changes > 0) {
+        added += 1
+        if (row.direction === 'in') unread.run(row.phone)
+      }
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+  return { added }
+}
+
+/** One row for a message this app sent, so the thread shows it without waiting for an echo. */
+export function messageStoreSent({ phone, jid = '', waId, body = '', kind = 'text', sentAt = null, status = 'sent', error = null }) {
+  const at = sentAt || now()
+  db.prepare(
+    `INSERT OR IGNORE INTO messages (wa_id, chat_phone, chat_jid, direction, kind, body, status, error, sent_at, created_at)
+     VALUES (?, ?, ?, 'out', ?, ?, ?, ?, ?, ?)`,
+  ).run(String(waId || `${phone}-${at}-out`), phone, jid, kind, body, status, error, at, now())
+  return true
+}
+
+export function messageSetStatus(waId, status, error = null) {
+  if (!waId) return false
+  const info = db.prepare('UPDATE messages SET status = ?, error = IFNULL(?, error) WHERE wa_id = ?').run(status, error, String(waId))
+  return info.changes > 0
+}
+
+const chatName = (phone) => {
+  const row = db.prepare('SELECT name FROM contacts WHERE phone = ?').get(phone)
+  return row?.name || ''
+}
+
+/**
+ * One page of conversations, newest first, with the last message and the unread count.
+ * Same discipline as the contacts list: the page is small, and the per-chat detail for it comes
+ * from one query, not one query per chat.
+ */
+export function chatList({ q = '', limit = 40, page = 1 } = {}) {
+  const size = Math.min(Math.max(Number(limit) || 40, 1), CHAT_PAGE_MAX)
+  const offset = (Math.max(Number(page) || 1, 1) - 1) * size
+  const like = `%${q}%`
+  const where = q ? "WHERE (m.chat_phone LIKE ? OR IFNULL(c.name, '') LIKE ?)" : ''
+  const params = q ? [like, like] : []
+
+  const total = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM (SELECT m.chat_phone FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone ${where} GROUP BY m.chat_phone)`,
+    )
+    .get(...params).n
+
+  const rows = db
+    .prepare(
+      `SELECT m.chat_phone AS phone, MAX(m.sent_at) AS lastAt
+       FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone ${where}
+       GROUP BY m.chat_phone ORDER BY lastAt DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, size, offset)
+  if (!rows.length) return { total, page: Number(page) || 1, limit: size, chats: [] }
+
+  const phones = rows.map((r) => r.phone)
+  const marks = phones.map(() => '?').join(',')
+  const lastRows = db
+    .prepare(
+      `SELECT chat_phone AS phone, direction, kind, body, sent_at AS at, status
+       FROM messages WHERE id IN (SELECT MAX(id) FROM messages WHERE chat_phone IN (${marks}) GROUP BY chat_phone)`,
+    )
+    .all(...phones)
+  const lastBy = new Map(lastRows.map((r) => [r.phone, r]))
+  const unreadRows = db.prepare(`SELECT chat_phone AS phone, unread FROM chat_state WHERE chat_phone IN (${marks})`).all(...phones)
+  const unreadBy = new Map(unreadRows.map((r) => [r.phone, r.unread]))
+  const names = db.prepare(`SELECT phone, name FROM contacts WHERE phone IN (${marks})`).all(...phones)
+  const nameBy = new Map(names.map((r) => [r.phone, r.name]))
+
+  return {
+    total,
+    page: Number(page) || 1,
+    limit: size,
+    chats: rows.map((r) => {
+      const last = lastBy.get(r.phone) || {}
+      return {
+        phone: r.phone,
+        name: nameBy.get(r.phone) || '',
+        lastAt: r.lastAt,
+        lastBody: last.body || '',
+        lastKind: last.kind || 'text',
+        lastDirection: last.direction || 'in',
+        lastStatus: last.status || null,
+        unread: unreadBy.get(r.phone) || 0,
+      }
+    }),
+  }
+}
+
+export function chatUnreadTotal() {
+  return db.prepare('SELECT IFNULL(SUM(unread), 0) AS n FROM chat_state').get().n
+}
+
+export function chatMarkRead(phone) {
+  const at = now()
+  db.prepare('INSERT INTO chat_state (chat_phone, unread, last_read_at) VALUES (?, 0, ?) ON CONFLICT(chat_phone) DO UPDATE SET unread = 0, last_read_at = ?').run(
+    String(phone),
+    at,
+    at,
+  )
+  return true
+}
+
+/** One page of a thread, newest first. `before` is an ISO timestamp to page back through it. */
+export function chatMessages(phone, { limit = 60, before = null } = {}) {
+  const size = Math.min(Math.max(Number(limit) || 60, 1), THREAD_PAGE_MAX)
+  const params = [String(phone)]
+  let sql = 'SELECT wa_id AS waId, direction, kind, body, status, error, sent_at AS at FROM messages WHERE chat_phone = ?'
+  if (before) {
+    sql += ' AND sent_at < ?'
+    params.push(String(before))
+  }
+  sql += ' ORDER BY sent_at DESC, id DESC LIMIT ?'
+  params.push(size)
+  const rows = db.prepare(sql).all(...params)
+  const total = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE chat_phone = ?').get(String(phone)).n
+  const first = db.prepare('SELECT MIN(sent_at) AS at FROM messages WHERE chat_phone = ?').get(String(phone))?.at || null
+  return { total, firstAt: first, phone: String(phone), name: chatName(String(phone)), messages: rows }
+}
+
+/** Everything in one thread, oldest first, for the export. */
+export function chatExportRows(phone) {
+  return db
+    .prepare('SELECT sent_at AS at, direction, kind, body, status FROM messages WHERE chat_phone = ? ORDER BY sent_at ASC, id ASC')
+    .all(String(phone))
+                                           }
