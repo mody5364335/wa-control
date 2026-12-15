@@ -682,6 +682,7 @@ function renderReport(data) {
         ${card('طلبوا وقف', data.stopped, 'اتحولوا لقائمة المنع')}
         ${card('حملات', campaigns.length, 'اتعملت الأسبوع ده')}
       </div>
+      <p class="hint" style="margin-top:10px">وصل مش ردود على اتبعت: الرقمين بيعدوا كل رسائل الأسبوع، واحد للي بعته والتاني للي جالك، فممكن اللي جالك يبقى أكتر.</p>
     </div>
     <div class="card">
       <div class="card-head"><h2>الحملات</h2><span class="hint">${campaigns.length ? 'الردود محسوبة من بعد الإرسال' : ''}</span></div>
@@ -1867,6 +1868,7 @@ async function loadAccountView() {
   $('#account-sub').textContent = active?.number ? `الرقم +${active.number}` : 'الربط والبروفايل والنسخ الاحتياطي.'
   if ($('#set-max-day')) $('#set-max-day').value = state.settings.maxPerDay ?? 500
   if ($('#set-sync')) $('#set-sync').checked = state.settings.syncContacts !== false
+  renderLockCard()
   renderStatus()
   if (s.status === 'open') loadProfile()
   loadAbout()
@@ -2717,6 +2719,13 @@ document.addEventListener('click', async (event) => {
       return
     }
     if (act === 'save-settings') return saveSettings()
+    if (act === 'lock-intro-setup') return lockIntroSetup()
+    if (act === 'lock-intro-skip') return skipLockIntro()
+    if (act === 'lock-setup') return lockSetupSheet()
+    if (act === 'lock-setup-save') return lockSetupSave()
+    if (act === 'lock-off') return lockOffSheet()
+    if (act === 'lock-off-save') return lockOffSave()
+    if (act === 'lock-idle-save') return lockIdleSave()
     if (act === 'sync-contacts') return syncContacts()
     if (act === 'purge-invalid') return purgeInvalidContacts()
     if (act === 'backup') {
@@ -2922,6 +2931,171 @@ function connectEvents() {
   }
 }
 
+/* --------------------------------------------------------------- app lock */
+
+const lockUi = { pin: '', resolve: null, state: { enabled: false, hasPin: false, offered: true, idleMinutes: 5 }, hiddenAt: 0 }
+
+function renderLockDots() {
+  const el = $('#lock-dots')
+  if (!el) return
+  el.innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < lockUi.pin.length ? '' : 'empty'}"></i>`).join('')
+}
+
+/** Covers the screen with an opaque sheet until the PIN comes back right. */
+function showLock(sub) {
+  lockUi.pin = ''
+  const el = $('#lock-screen')
+  if (!el) return Promise.resolve()
+  el.hidden = false
+  $('#lock-error').textContent = ''
+  $('#lock-sub').textContent = sub || 'اكتب الرقم السري.'
+  renderLockDots()
+  return new Promise((resolve) => {
+    lockUi.resolve = resolve
+  })
+}
+
+async function submitLockPin() {
+  const pin = lockUi.pin
+  if (pin.length < 4) {
+    $('#lock-error').textContent = 'الرقم من 4 لـ 6 أرقام.'
+    return
+  }
+  try {
+    await api('/api/lock/verify', { method: 'POST', body: { pin } })
+    $('#lock-screen').hidden = true
+    $('#lock-error').textContent = ''
+    lockUi.pin = ''
+    const done = lockUi.resolve
+    lockUi.resolve = null
+    if (done) done(true)
+  } catch (err) {
+    lockUi.pin = ''
+    renderLockDots()
+    $('#lock-error').textContent = err.message || 'الرقم غلط.'
+  }
+}
+
+function renderLockCard() {
+  const s = lockUi.state
+  const pill = $('#lock-pill')
+  if (pill) {
+    pill.textContent = s.enabled ? 'مقفول' : 'مفتوح'
+    pill.className = `pill ${s.enabled ? 'pill-ok' : ''}`
+  }
+  if ($('#lock-setup-btn')) $('#lock-setup-btn').textContent = s.hasPin ? 'تغيير الرقم السري' : 'اختار رقم سري'
+  if ($('#lock-off-btn')) $('#lock-off-btn').hidden = !s.enabled
+  const idle = $('#set-lock-idle')
+  if (idle && !idle.value) idle.value = s.idleMinutes ?? 5
+}
+
+async function loadLockState() {
+  try {
+    lockUi.state = await api('/api/lock')
+  } catch {
+    lockUi.state = { enabled: false, hasPin: false, idleMinutes: 5 }
+  }
+  if (lockUi.state.enabled) await showLock('اكتب الرقم السري.')
+  renderLockCard()
+}
+
+/** The first-run offer. He can skip it, and then it never comes back on its own. */
+function maybeShowLockIntro() {
+  const el = $('#lock-intro')
+  if (!el) return
+  if (lockUi.state.enabled || lockUi.state.offered || !state.active) {
+    el.hidden = true
+    return
+  }
+  el.hidden = false
+}
+
+async function skipLockIntro() {
+  const el = $('#lock-intro')
+  if (el) el.hidden = true
+  try {
+    lockUi.state = await api('/api/lock/skip', { method: 'POST' })
+  } catch {
+    /* if it fails he sees the screen again next launch, which is the safe side */
+  }
+}
+
+function lockIntroSetup() {
+  const el = $('#lock-intro')
+  if (el) el.hidden = true
+  lockSetupSheet()
+}
+
+function lockSetupSheet() {
+  const s = lockUi.state
+  openSheet(
+    sheetShell({
+      title: s.hasPin ? 'تغيير الرقم السري' : 'اختار رقم سري',
+      body: `<p class="summary">الرقم من 4 لـ 6 أرقام. بيتحفظ مشفّر على الجهاز، ومفيش نسخة على السيرفر، فلو نسيته مفيش طريقة نرجّعه.</p>
+        ${s.hasPin ? '<label>الرقم الحالي<input id="lock-cur" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>' : ''}
+        <label style="margin-top:10px">الرقم الجديد<input id="lock-new" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>
+        <label style="margin-top:10px">تأكيد الرقم<input id="lock-new2" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>
+        <p class="hint" id="lock-form-status"></p>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" data-act="lock-setup-save">احفظ</button>`,
+    }),
+  )
+}
+
+async function lockSetupSave() {
+  const pin = ($('#lock-new')?.value || '').trim()
+  const again = ($('#lock-new2')?.value || '').trim()
+  const currentPin = ($('#lock-cur')?.value || '').trim()
+  const status = $('#lock-form-status')
+  if (!/^\d{4,6}$/.test(pin)) return (status.textContent = 'الرقم من 4 لـ 6 أرقام.')
+  if (pin !== again) return (status.textContent = 'الرقمين مش زي بعض.')
+  try {
+    lockUi.state = await api('/api/lock/set', { method: 'POST', body: { pin, currentPin } })
+    closeSheet()
+    const intro = $('#lock-intro')
+    if (intro) intro.hidden = true
+    renderLockCard()
+    toast('القفل اتفعّل.', 'ok')
+  } catch (err) {
+    status.textContent = err.message
+  }
+}
+
+function lockOffSheet() {
+  openSheet(
+    sheetShell({
+      title: 'إيقاف القفل',
+      body: `<p class="summary">اكتب الرقم السري عشان نوقف القفل.</p>
+        <label>الرقم السري<input id="lock-off-pin" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>
+        <p class="hint" id="lock-form-status"></p>`,
+      foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" data-act="lock-off-save">أوقف القفل</button>`,
+    }),
+  )
+}
+
+async function lockOffSave() {
+  const pin = ($('#lock-off-pin')?.value || '').trim()
+  const status = $('#lock-form-status')
+  try {
+    lockUi.state = await api('/api/lock/off', { method: 'POST', body: { pin } })
+    closeSheet()
+    renderLockCard()
+    toast('القفل اتوقف.', 'ok')
+  } catch (err) {
+    status.textContent = err.message
+  }
+}
+
+async function lockIdleSave() {
+  const idleMinutes = Math.max(0, Math.min(60, Number($('#set-lock-idle').value) || 0))
+  try {
+    lockUi.state = await api('/api/lock/idle', { method: 'POST', body: { idleMinutes } })
+    $('#lock-status').textContent = 'اتحفظ.'
+    renderLockCard()
+  } catch (err) {
+    $('#lock-status').textContent = err.message
+  }
+}
+
 /* ------------------------------------------------------------------ boot */
 
 function detectMobile() {
@@ -2931,11 +3105,13 @@ function detectMobile() {
 
 async function boot() {
   detectMobile()
+  await loadLockState()
   await refreshState()
   if (state.active) {
     await Promise.all([loadLookups(), loadTemplates()])
     refreshChatBadge()
     switchView('dashboard')
+    maybeShowLockIntro()
   } else {
     switchView('none')
   }
@@ -2944,3 +3120,30 @@ async function boot() {
 }
 
 boot()
+
+/* The pad and the background timer live outside the click dispatcher. */
+const lockPadEl = $('#lock-pad')
+if (lockPadEl) {
+  lockPadEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lock-key]')
+    if (!b) return
+    const k = b.dataset.lockKey
+    if (k === 'back') lockUi.pin = lockUi.pin.slice(0, -1)
+    else if (k === 'ok') return submitLockPin()
+    else if (lockUi.pin.length < 6) lockUi.pin += k
+    renderLockDots()
+    $('#lock-error').textContent = ''
+  })
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!lockUi.state.enabled) return
+  if (document.visibilityState === 'hidden') {
+    lockUi.hiddenAt = Date.now()
+    return
+  }
+  if (!lockUi.hiddenAt) return
+  const awayMinutes = (Date.now() - lockUi.hiddenAt) / 60000
+  lockUi.hiddenAt = 0
+  if (awayMinutes >= (Number(lockUi.state.idleMinutes) || 0)) showLock('التطبيق اتقفل. اكتب الرقم السري.')
+})
