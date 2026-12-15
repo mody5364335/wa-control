@@ -247,7 +247,7 @@ function renderAccountLine() {
   const a = (state.accounts || []).find((x) => x.id === state.active)
   const html = a
     ? `<button class="account-line" data-act="accounts">
-        <span class="avatar-sm">${esc(a.number ? a.number.slice(-2) : (a.label || '؟').trim().charAt(0))}</span>
+        <span class="avatar-sm">${esc((a.label || a.number || '؟').trim().charAt(0))}</span>
         <span class="account-line-body">
           <span class="item-title">${esc(a.label)}</span>
           <span class="item-sub">${a.number ? `+${esc(a.number)}` : 'الرقم لسه مش معروف'}</span>
@@ -272,7 +272,7 @@ function renderStatus() {
   const number = active?.number ? `+${active.number}` : s.me?.number ? `+${s.me.number}` : active ? 'الرقم لسه مش معروف' : 'افتح رقم للبدء'
   $('#account-name').textContent = name
   $('#account-number').textContent = number
-  $('#account-initial').textContent = active?.number ? active.number.slice(-2) : (name || '؟').trim().charAt(0)
+  $('#account-initial').textContent = (active?.label || name || active?.number || '؟').trim().charAt(0)
   $('#mobile-account-label').textContent = active?.number ? `+${active.number}` : name
 
   if ($('#qr')) {
