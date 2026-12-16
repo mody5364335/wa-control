@@ -28,6 +28,14 @@ jobs:
           node-version: '22'
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      # The iOS build runs node v18.20.4 inside nodejs-mobile. A regex it refuses is a crash on the
+      # phone before the window opens, so the same modules are loaded on that exact version here.
+      - name: Load the app on the node the iOS build uses
+        run: |
+          curl -fsSL -o /tmp/node18.tar.xz https://nodejs.org/dist/v18.20.4/node-v18.20.4-linux-x64.tar.xz
+          tar -xf /tmp/node18.tar.xz -C /tmp
+          /tmp/node-v18.20.4-linux-x64/bin/node build/node18-check.mjs
+
       - name: Read the app version
         id: version
         run: |
