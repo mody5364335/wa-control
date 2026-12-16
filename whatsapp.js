@@ -309,7 +309,8 @@ async function autoReplyFor(rows = []) {
       const waId = result?.key?.id || `local-${row.phone}-${Date.now()}`
       const sentAt = new Date().toISOString()
       messageStoreSent({ phone: row.phone, jid: result?.key?.remoteJid || '', waId, body: decision.reply, sentAt, status: 'sent' })
-      autoLogAdd({ phone: row.phone, ruleId: decision.ruleId, kind: decision.kind, body: decision.reply })
+      // The question is recorded with the answer, so the next identical message can be left alone.
+      autoLogAdd({ phone: row.phone, ruleId: decision.ruleId, kind: decision.kind, body: decision.reply, answerTo: row.body })
       emit('chat', { added: 1, source: 'auto', phone: row.phone })
       console.log(`[auto] replied to ${row.phone} (${decision.kind})`)
     } catch (err) {
