@@ -245,7 +245,15 @@ export function readiness({ recipients = [], campaignId = null, batchSize = 5, b
       invalid,
     },
     daily: { sent, cap, left },
-    settings,
+    // Only what the preview needs. Handing the whole settings object back put the lock hash in a
+    // response that two routes pass straight to the page.
+    settings: {
+      maxPerDay: settings.maxPerDay,
+      batchSize: settings.batchSize,
+      batchPauseSec: settings.batchPauseSec,
+      delayMin: settings.delayMin,
+      delayMax: settings.delayMax,
+    },
   }
 }
 
@@ -340,17 +348,30 @@ export async function runCampaign(id, { dryRun = false } = {}) {
 
   const control = { stop: false, pause: false, dryRun }
   running.set(Number(id), control)
-  db.prepare(`UPDATE campaigns SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?, last_error = NULL WHERE id = ?`).run(now(), now(), id)
-  emit('campaign', { id: Number(id), status: 'running' })
+  // A rehearsal does not change the campaign itself: it keeps its status and its started_at, so a
+  // test run cannot leave a real campaign looking started or paused.
+  const before = dryRun ? campaignGet(id) : null
+  if (!dryRun) {
+    db.prepare(`UPDATE campaigns SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?, last_error = NULL WHERE id = ?`).run(now(), now(), id)
+    emit('campaign', { id: Number(id), status: 'running' })
+  }
 
   const settings = settingsGet()
   const cap = Math.max(1, Number(settings.maxPerDay) || 200)
   let sentThisRun = 0
   let sentInBatch = 0
   let stoppedByCap = false
-  // A rehearsal puts each row back to pending, so it needs its own record of what it has already
-  // looked at or it would claim the same row forever.
-  const rehearsed = new Set()
+  // A rehearsal walks a copy of the queue taken once, at the start. Claiming rows one at a time and
+  // putting them back made it process a single recipient and stop.
+  const rehearsal = dryRun
+    ? db
+        .prepare(
+          `SELECT r.* FROM campaign_recipients r JOIN contacts c ON c.id = r.contact_id
+            WHERE r.campaign_id = ? AND r.status = 'pending' AND c.dnc = 0 ORDER BY r.id`,
+        )
+        .all(Number(id))
+    : null
+  let rehearsalAt = 0
 
   try {
     for (;;) {
@@ -365,22 +386,20 @@ export async function runCampaign(id, { dryRun = false } = {}) {
         break
       }
 
-      skipNewlyBlocked(id)
-      // A rehearsal never claims: claiming sets the row to processing and taking it back would race
-      // with the real run. It walks a copy of the queue instead.
-      const row = dryRun ? peekNext(id) : claimNext(id)
+      if (!dryRun) skipNewlyBlocked(id)
+      // A rehearsal never claims and never writes: claiming sets the row to processing, and taking
+      // it back would race with the real run.
+      const row = dryRun ? rehearsal[rehearsalAt++] || null : claimNext(id)
       if (!row) break
-      if (dryRun) {
-        if (rehearsed.has(row.id)) break
-        rehearsed.add(row.id)
-      }
 
       const contact = { name: row.name, number: row.phone, fields: renderFields(row.contact_id) }
       const { text, missing } = renderMessage(campaign.message, contact)
 
       if (!isSendablePhone(row.phone)) {
         // Not attempted at all: a number without a country code has no WhatsApp address, and
-        // saying "sent" is what used to make a message vanish while the log showed success.
+        // saying "sent" is what used to make a message vanish while the log showed success. A
+        // rehearsal only counts it, it does not touch the row.
+        if (dryRun) continue
         db.prepare(`UPDATE campaign_recipients SET status = 'skipped', error = ?, rendered = ?, updated_at = ? WHERE id = ?`).run(
           'الرقم مش بصيغة دولية (لازم كود الدولة)',
           text,
@@ -434,7 +453,7 @@ export async function runCampaign(id, { dryRun = false } = {}) {
       }
     }
 
-    skipNewlyBlocked(id)
+    if (!dryRun) skipNewlyBlocked(id)
     const remaining = db.prepare(`SELECT COUNT(*) AS n FROM campaign_recipients WHERE campaign_id = ? AND status IN ('pending','processing')`).get(id).n
     const finalStatus = control.stop ? 'cancelled' : remaining ? 'paused' : 'completed'
     db.prepare(`UPDATE campaigns SET status = ?, finished_at = ?, last_error = ?, updated_at = ? WHERE id = ?`).run(
@@ -444,6 +463,18 @@ export async function runCampaign(id, { dryRun = false } = {}) {
       now(),
       id,
     )
+    if (dryRun && before) {
+      db.prepare(`UPDATE campaigns SET status = ?, started_at = ?, finished_at = ?, last_error = ?, updated_at = ? WHERE id = ?`).run(
+        before.status,
+        before.startedAt || null,
+        before.finishedAt || null,
+        before.lastError || null,
+        now(),
+        id,
+      )
+      emit('campaign', { id: Number(id), status: before.status, ...campaignGet(id) })
+      return { status: 'rehearsed', sent: sentThisRun, stoppedByCap: false, campaign: campaignGet(id) }
+    }
     emit('campaign', { id: Number(id), status: finalStatus, ...campaignGet(id) })
     return { status: finalStatus, sent: sentThisRun, stoppedByCap, campaign: campaignGet(id) }
   } catch (err) {
