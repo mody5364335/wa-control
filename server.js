@@ -28,6 +28,8 @@ import {
   chatMarkRead,
   chatSetPin,
   chatMessageByWaId,
+  flushDatabase,
+  lidJidFor,
   chatUnreadTotal,
   chatExportRows,
   messagesSearch,
@@ -86,7 +88,7 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.33'
+export const VERSION = '1.0.34'
 export const BUILD = '37'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
@@ -293,9 +295,18 @@ function loginPage(failed) {
 // same-origin and no preflight should ever happen. Answering OPTIONS anyway means a stray
 // cross-origin caller (a second web view, a desktop browser tab on another host) gets a real
 // answer instead of the connection dying, which the client would show as "Load failed".
+const LOCAL_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/
+
 app.use((req, res, next) => {
   if (req.method !== 'OPTIONS') return next()
-  const origin = req.headers.origin || '*'
+  // The panel is same-origin, so a cross-origin preflight is never needed. Reflecting any Origin
+  // meant a page on any website could read this API from the browser; only this machine's own
+  // origins are answered now, and no credentials are allowed.
+  const origin = String(req.headers.origin || '')
+  if (!LOCAL_ORIGIN.test(origin)) {
+    console.log(`[req] OPTIONS ${req.originalUrl} refused for origin ${origin || '(none)'}`)
+    return res.status(403).end()
+  }
   res.set('Access-Control-Allow-Origin', origin)
   res.set('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS')
   res.set('Access-Control-Allow-Headers', 'Content-Type')
@@ -557,7 +568,7 @@ app.get('/api/state', (req, res) => {
   const counts = db
     .prepare(`SELECT (SELECT COUNT(*) FROM contacts) AS contacts, (SELECT COUNT(*) FROM groups) AS groups, (SELECT COUNT(*) FROM templates) AS templates`)
     .get()
-  res.json({ ...base, hasSession: wa.hasSession(), settings: settingsGet(), counts, send: sender.summary() })
+  res.json({ ...base, hasSession: wa.hasSession(), settings: publicSettings(), counts, send: sender.summary() })
 })
 
 app.get('/api/dashboard', (req, res) => {
@@ -747,11 +758,14 @@ app.get('/api/search/messages', (req, res) => {
 
 app.get('/api/search/state', (req, res) => res.json(searchIndexState()))
 
-app.post('/api/chats/:phone/read', (req, res) => {
+app.post('/api/chats/:phone/read', wrap(async (req, res) => {
   const phone = String(req.params.phone || '').replace(/\D/g, '')
   chatMarkRead(phone)
+  // The local counter is only half of it: WhatsApp keeps its own unread state and sends it back on
+  // the next chats.update, which is why a chat he had opened looked unread again.
+  await wa.markChatRead(phone).catch(() => false)
   res.json({ ok: true, unread: chatUnreadTotal() })
-})
+}))
 
 app.post('/api/chats/:phone/pin', (req, res) => {
   const phone = String(req.params.phone || '').replace(/\D/g, '')
@@ -774,8 +788,11 @@ app.post('/api/chats/:phone/send', wrap(async (req, res) => {
   if (replyTo) {
     const original = chatMessageByWaId(replyTo)
     if (original && original.phone === phone) {
+      // A conversation that WhatsApp only ever addressed by lid must quote on that address; a phone
+      // jid built from lid digits belongs to nobody.
+      const quoteJid = lidJidFor(phone) || `${phone}@s.whatsapp.net`
       quote = {
-        key: { remoteJid: `${phone}@s.whatsapp.net`, fromMe: original.direction === 'out', id: original.waId },
+        key: { remoteJid: quoteJid, fromMe: original.direction === 'out', id: original.waId },
         message: original.kind === 'text' ? { conversation: original.body } : { conversation: original.body || `[${original.kind}]` },
       }
     }
@@ -1038,8 +1055,34 @@ app.delete('/api/templates/:id', (req, res) => res.json({ deleted: templateDelet
 
 /* --------------------------------------------------------------- settings */
 
-app.get('/api/settings', (req, res) => res.json({ settings: settingsGet(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } }))
-app.post('/api/settings', (req, res) => res.json({ settings: settingsSave(req.body || {}) }))
+app.get('/api/settings', (req, res) => res.json({ settings: publicSettings(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } }))
+app.post('/api/settings', (req, res) => {
+  settingsSave(req.body || {})
+  res.json({ settings: publicSettings() })
+})
+
+/**
+ * Settings as the page may see them. The lock hash and salt never leave the process: they used to
+ * be handed out with every /api/state call, which put the stored PIN in the page's memory.
+ */
+function publicSettings() {
+  const s = settingsGet()
+  const lock = s.lock || {}
+  return {
+    ...s,
+    lock: {
+      enabled: !!(lock.enabled && lock.pinHash),
+      hasPin: !!lock.pinHash,
+      offered: !!lock.offered,
+      idleMinutes: Number(lock.idleMinutes) || 5,
+      pinLength: Number(lock.pinLength) || 0,
+    },
+  }
+}
+
+// The page calls this when the app goes to the background: the portable engine keeps the database
+// in memory and writes it on a short timer, so a suspend right after a change could lose it.
+app.post('/api/flush', (req, res) => res.json({ ok: flushDatabase() }))
 
 /* -------------------------------------------------------------------- lock */
 
@@ -1425,6 +1468,18 @@ const server = app.listen(PORT, HOST, () => {
   console.log('')
   if (reopened) buildSearchIndex()
   if (reopened) wa.connect().catch((err) => console.error('Could not start WhatsApp:', err?.message || err))
+})
+
+// A port already taken is the one failure that used to look like "the app is broken" with no
+// message anywhere: the process stayed up with no listener and the shell's retry only re-probed
+// HTTP. Say it in the log, once, in words that name the port.
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE') {
+    console.error(`  The port ${PORT} is already in use. Another Wa.Control is probably still running; close it and start again.`)
+  } else {
+    console.error(`  The server could not start: ${err?.message || err}`)
+  }
+  process.exitCode = 1
 })
 
 // WebKit pools connections and reuses them. Under jitless a single query can hold the loop for
