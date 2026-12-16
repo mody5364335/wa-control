@@ -1179,27 +1179,50 @@ export function sendLogAll(filters = {}) {
   return { total, rows }
 }
 
-/** How many messages this number has already sent today, for the daily ceiling. */
+/* ------------------------------------------------------------ the local day */
+
+/**
+ * Egypt's clock, with no ICU. The node inside the iOS app has no Intl at all, so
+ * Intl.DateTimeFormat threw the moment anything asked for the local day: the dashboard lost its
+ * counters and the screen showed the bare words "Intl is not defined". These are the same rules
+ * Egypt uses: +2 all year, and +3 from the last Friday of April at 00:00 until the last Thursday of
+ * October at 24:00.
+ */
+function lastWeekdayOfMonth(year, month, weekday) {
+  // month is 0-based, weekday 0 = Sunday. Walk back from the last day of the month.
+  const last = new Date(Date.UTC(year, month + 1, 0))
+  const back = (last.getUTCDay() - weekday + 7) % 7
+  return new Date(Date.UTC(year, month, last.getUTCDate() - back))
+}
+
+const HOUR_MS = 3600000
+
+function cairoOffsetMs(instant) {
+  const year = instant.getUTCFullYear()
+  // DST begins at 00:00 on the last Friday of April, local standard time (+2).
+  const dstStart = lastWeekdayOfMonth(year, 3, 5).getTime() - 2 * HOUR_MS
+  // DST ends at 24:00 on the last Thursday of October, local daylight time (+3).
+  const dstEnd = lastWeekdayOfMonth(year, 9, 4).getTime() + 24 * HOUR_MS - 3 * HOUR_MS
+  const at = instant.getTime()
+  return (at >= dstStart && at < dstEnd ? 3 : 2) * HOUR_MS
+}
+
 /**
  * The start of today and of tomorrow in the user's own timezone, as UTC instants. A cap that resets
  * at UTC midnight is wrong for someone in Cairo: it would hand out a fresh allowance at 2am.
  */
 export function dayRange(now = new Date(), timeZone = 'Africa/Cairo') {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(now)
-  const get = (type) => Number(parts.find((p) => p.type === type)?.value || 0)
-  const localAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'))
-  const offset = localAsUtc - now.getTime()
-  const startOfLocalDay = Date.UTC(get('year'), get('month') - 1, get('day')) - offset
-  return { from: new Date(startOfLocalDay).toISOString(), to: new Date(startOfLocalDay + 24 * 60 * 60 * 1000).toISOString() }
+  // Cairo is the only zone the app offers. Anything else answers in UTC rather than in a guess.
+  const offsetFor = timeZone === 'Africa/Cairo' ? cairoOffsetMs : () => 0
+  const offset = offsetFor(now)
+  const local = new Date(now.getTime() + offset)
+  const startLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())
+  const from = startLocal - offset
+  // The day that ends tomorrow may end on the other side of a clock change, so the end is computed
+  // with the offset that applies then.
+  const nextLocal = startLocal + 24 * HOUR_MS
+  const to = nextLocal - offsetFor(new Date(nextLocal - offset))
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
 }
 
 /**
