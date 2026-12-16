@@ -53,7 +53,9 @@ static const NSInteger kFailuresBeforeError = 6;
     }
     self.webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     self.webView.scrollView.showsVerticalScrollIndicator = NO;
-    self.webView.scrollView.maximumZoomScale = 1.0;
+    // Pinch to zoom is allowed: text that is too small to read is a defect, and taking the gesture
+    // away is not the fix for a layout that should have been readable in the first place.
+    self.webView.scrollView.maximumZoomScale = 3.0;
     self.webView.scrollView.minimumZoomScale = 1.0;
     self.webView.allowsBackForwardNavigationGestures = NO;
     self.webView.hidden = YES;
