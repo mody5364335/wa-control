@@ -1111,7 +1111,12 @@ async function purgeInvalidContacts() {
 function renderContacts() {
   const rows = state.contacts
   if (!rows.length) {
-    $('#contacts-list').innerHTML = '<div class="empty">مفيش نتائج.</div>'
+    // An empty list that does not say why reads as a broken screen. If a search or a filter is on,
+    // say that, and how to get back to everything.
+    const filtered = ['#c-search', '#c-group', '#c-tag', '#c-dnc'].some((sel) => ($(sel)?.value || '').trim())
+    $('#contacts-list').innerHTML = filtered
+      ? '<div class="empty">مفيش نتائج بالبحث أو الفلتر ده. امسح البحث أو اختار «كل الأرقام» تشوف الكل.</div>'
+      : '<div class="empty">مفيش أرقام محفوظة في الحساب ده لسه. ضيف رقم من «إضافة»، أو استورد ملف، أو اعمل مزامنة من الحساب.</div>'
     return
   }
   $('#contacts-list').innerHTML = rows
