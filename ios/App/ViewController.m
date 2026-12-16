@@ -13,7 +13,9 @@ static NSString *const kLocalURL = @"http://127.0.0.1:3000/";
 static NSString *const kStateURL = @"http://127.0.0.1:3000/api/ping";
 static const NSInteger kMaxAttempts = 40;
 static const NSTimeInterval kHeartbeatInterval = 5.0;
-static const NSInteger kFailuresBeforeError = 3;
+// A busy route on a phone can hold the loop for a few seconds; that is not a dead server. The
+// page only goes to the error screen after this many misses AND one slow confirmation probe.
+static const NSInteger kFailuresBeforeError = 6;
 
 @interface ViewController () <WKNavigationDelegate>
 @property (strong, nonatomic) WKWebView *webView;
@@ -148,9 +150,30 @@ static const NSInteger kFailuresBeforeError = 3;
                 WALog(@"heartbeat: %@ did not answer (%@)", kStateURL, error.localizedDescription ?: @"no response");
             }
             if (self.consecutiveFailures >= kFailuresBeforeError) {
-                [self showError:[NSString stringWithFormat:@"السيرفر الداخلي وقف وهو شغال (%ld محاولات فاشلة). آخر خطأ: %@",
-                                 (long)self.consecutiveFailures, error.localizedDescription ?: @"مفيش رد"]];
+                [self confirmBeforeError:error.localizedDescription ?: @"مفيش رد"];
             }
+        });
+    }] resume];
+}
+
+// One last slow probe before the page is replaced: a route that hung for half a minute is not the
+// same thing as a node that stopped, and the app should not accuse it of being dead.
+- (void)confirmBeforeError:(NSString *)lastError {
+    if (self.showingError) return;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kStateURL]];
+    request.timeoutInterval = 10;
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger code = [(NSHTTPURLResponse *)response statusCode];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.showingError) return;
+            if (code >= 200 && code < 400) {
+                WALog(@"heartbeat: the server answered the slow probe, staying up");
+                self.consecutiveFailures = 0;
+                return;
+            }
+            [self showError:[NSString stringWithFormat:@"السيرفر الداخلي وقف وهو شغال (%ld محاولات فاشلة). آخر خطأ: %@",
+                             (long)self.consecutiveFailures, lastError]];
         });
     }] resume];
 }
