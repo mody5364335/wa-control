@@ -781,6 +781,7 @@ function renderMisses(items) {
           <div class="item-sub">${esc(fmtTime(m.at))}</div>
         </div>
         <div class="row-tight">
+          <button class="btn btn-quiet btn-sm" data-act="miss-teach" data-id="${m.id}" data-body="${esc(m.body)}">علّمها للبوت</button>
           <button class="btn btn-ghost btn-sm" data-act="chat-open" data-phone="${esc(m.phone)}" data-name="${esc(m.name || '')}">رد</button>
           <button class="btn btn-ghost btn-sm" data-act="miss-handled" data-id="${m.id}">شيلها</button>
         </div>
@@ -2621,6 +2622,39 @@ async function dispatchAct(el, act, id) {
       await loadAutoView()
     } catch (err) {
       toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'miss-teach') {
+    // The question he could not answer is the best keyword he has: it is how the customer actually
+    // words it. One sheet turns it into a knowledge entry and clears it from the queue.
+    const body = el.dataset.body || ''
+    openSheet(
+      sheetShell({
+        title: 'علّمها للبوت',
+        body: `<p class="summary">السؤال زي ما العميل كتبه، والرد اللي هيتبعت. بعد كده البوت هيعرف يرد على أي سؤال قريب منه.</p>
+          <label>السؤال<input id="teach-q" class="field" value="${esc(body)}" /></label>
+          <label style="margin-top:10px">الرد<textarea id="teach-a" class="field" rows="3" placeholder="اكتب الرد اللي يتبعت"></textarea></label>
+          <p class="hint" id="teach-status"></p>`,
+        foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" data-act="miss-teach-save" data-id="${el.dataset.id}">احفظ</button>`,
+      }),
+    )
+    return
+  }
+  if (act === 'miss-teach-save') {
+    const keywords = ($('#teach-q')?.value || '').trim()
+    const answer = ($('#teach-a')?.value || '').trim()
+    const status = $('#teach-status')
+    if (!keywords) return (status.textContent = 'اكتب السؤال.')
+    if (!answer) return (status.textContent = 'اكتب الرد.')
+    try {
+      await api('/api/knowledge', { method: 'POST', body: { keywords, answer } })
+      await api(`/api/auto/misses/${Number(el.dataset.id)}/handled`, { method: 'POST' })
+      closeSheet()
+      toast('اتعلمتها. هترد على الأسئلة القريبة منها.', 'ok')
+      await loadAutoView()
+    } catch (err) {
+      status.textContent = err.message
     }
     return
   }
