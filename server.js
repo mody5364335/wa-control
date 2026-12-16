@@ -86,7 +86,7 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.29'
+export const VERSION = '1.0.30'
 export const BUILD = '37'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
@@ -1053,7 +1053,10 @@ function pinDigest(pin, salt) {
 
 function lockState() {
   const l = settingsGet().lock || {}
-  return { enabled: !!(l.enabled && l.pinHash), hasPin: !!l.pinHash, offered: !!l.offered, idleMinutes: Number(l.idleMinutes) || 5 }
+  // The lock screen has to draw exactly as many boxes as the PIN he chose, or a four digit PIN can
+  // never be entered on a six box screen. The length is not a secret; the digits still are.
+  const pinLength = Number(l.pinLength) || 4
+  return { enabled: !!(l.enabled && l.pinHash), hasPin: !!l.pinHash, offered: !!l.offered, idleMinutes: Number(l.idleMinutes) || 5, pinLength }
 }
 
 function pinMatches(pin, lock) {
@@ -1082,14 +1085,14 @@ app.post('/api/lock/set', (req, res) => {
   if (!PIN_SHAPE.test(pin)) return res.status(400).json({ error: 'الرقم السري من 4 لـ 6 أرقام.' })
   if (lock.pinHash && !pinMatches(currentPin, lock)) return res.status(403).json({ error: 'الرقم الحالي غلط.' })
   const salt = crypto.randomBytes(16).toString('hex')
-  settingsSave({ lock: { enabled: true, offered: true, pinHash: pinDigest(pin, salt), pinSalt: salt, idleMinutes: Number(lock.idleMinutes) || 5 } })
+  settingsSave({ lock: { enabled: true, offered: true, pinHash: pinDigest(pin, salt), pinSalt: salt, pinLength: pin.length, idleMinutes: Number(lock.idleMinutes) || 5 } })
   res.json(lockState())
 })
 
 app.post('/api/lock/off', (req, res) => {
   const lock = settingsGet().lock || {}
   if (!pinMatches(String(req.body?.pin || ''), lock)) return res.status(403).json({ error: 'الرقم غلط.' })
-  settingsSave({ lock: { enabled: false, offered: true, pinHash: '', pinSalt: '', idleMinutes: Number(lock.idleMinutes) || 5 } })
+  settingsSave({ lock: { enabled: false, offered: true, pinHash: '', pinSalt: '', pinLength: 0, idleMinutes: Number(lock.idleMinutes) || 5 } })
   res.json(lockState())
 })
 
