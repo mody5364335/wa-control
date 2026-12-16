@@ -77,21 +77,28 @@ function reportToServer(fields) {
   }
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, timeoutMs = 25000 } = {}) {
   let res
+  // A request that never answers leaves the screen waiting with no way to tell that it is stuck, so
+  // every call gets a deadline and a message that says so.
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null
   try {
     res = await fetch(path, {
       method,
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl ? ctrl.signal : undefined,
     })
   } catch (err) {
     const detail = `${method} ${path} -> ${(err && err.name) || 'Error'}: ${(err && err.message) || err}`
     clientLog(`FETCH FAILED ${detail}`)
     reportToServer({ event: 'fetch-failed', method, path, error: detail })
-    toast('مفيش اتصال بالسيرفر. جرّب تاني.', 'err')
+    if (err && err.name === 'AbortError') toast('السيرفر مردّش في الوقت. جرّب تاني.', 'err')
+    else toast('مفيش اتصال بالسيرفر. جرّب تاني.', 'err')
     throw err
   }
+  if (timer) clearTimeout(timer)
   const text = await res.text()
   let data = {}
   try {
@@ -159,20 +166,56 @@ function readFile(file) {
 
 /* ------------------------------------------------------------------ sheet */
 
+let sheetReturnFocus = null
+
 function openSheet(html) {
   const panel = $('#sheet-panel')
+  const sheet = $('#sheet')
+  sheetReturnFocus = document.activeElement
   panel.innerHTML = `<div class="sheet-grab"></div>${html}`
-  $('#sheet').hidden = false
+  sheet.hidden = false
+  // The sheet covers the screen, so it is a dialog for anyone not looking at it: the reader is told
+  // what it is and where they are, and the focus moves into it instead of staying on the page behind.
+  sheet.setAttribute('role', 'dialog')
+  sheet.setAttribute('aria-modal', 'true')
+  const heading = panel.querySelector('.sheet-head h2')
+  if (heading) {
+    if (!heading.id) heading.id = 'sheet-title'
+    sheet.setAttribute('aria-labelledby', heading.id)
+  }
   panel.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', closeSheet))
+  const target =
+    panel.querySelector('input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])') ||
+    panel.querySelector('.sheet-foot .btn:not([data-close])') ||
+    panel.querySelector('[data-close]')
+  if (target) setTimeout(() => { try { target.focus({ preventScroll: true }) } catch { target.focus() } }, 50)
 }
 
 function closeSheet() {
-  $('#sheet').hidden = true
+  const sheet = $('#sheet')
+  sheet.hidden = true
+  sheet.removeAttribute('role')
+  sheet.removeAttribute('aria-modal')
+  sheet.removeAttribute('aria-labelledby')
   $('#sheet-panel').innerHTML = ''
+  // Whatever was tapped to open the sheet gets the focus back, so the next key press is not lost.
+  const back = sheetReturnFocus
+  sheetReturnFocus = null
+  if (back && typeof back.focus === 'function') {
+    try {
+      back.focus({ preventScroll: true })
+    } catch {
+      /* the element may be gone */
+    }
+  }
 }
 
 $('#sheet').addEventListener('click', (event) => {
   if (event.target.id === 'sheet') closeSheet()
+})
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('#sheet').hidden) closeSheet()
 })
 
 function sheetShell({ title, body, foot = '' }) {
@@ -188,14 +231,38 @@ function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false
       foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="confirm-yes">${esc(confirmLabel)}</button>`,
     }),
   )
-  $('#confirm-yes').addEventListener('click', async () => {
+  const yes = $('#confirm-yes')
+  let busy = false
+  yes.addEventListener('click', async () => {
+    // Two taps before the first answer comes back would run the action twice; the button locks
+    // itself until the action finishes.
+    if (busy) return
+    busy = true
+    yes.disabled = true
     try {
       await onConfirm()
       closeSheet()
     } catch (err) {
       toast(err.message, 'err')
+    } finally {
+      busy = false
+      yes.disabled = false
     }
   })
+}
+
+/* A load that failed leaves the screen with a sentence and a button, not an empty page that looks
+   like there is nothing to show. */
+function loadFailed(selector, message, retry) {
+  const el = $(selector)
+  if (!el) return
+  el.innerHTML = `<div class="empty"><div class="empty-title">مش عارف أحمل</div><div class="empty-hint">${esc(message)}</div><button class="btn btn-ghost" type="button" id="retry-load">جرّب تاني</button></div>`
+  const btn = el.querySelector('#retry-load')
+  if (btn)
+    btn.addEventListener('click', () => {
+      el.innerHTML = '<div class="empty">بيحمّل…</div>'
+      retry()
+    })
 }
 
 /* ------------------------------------------------------------- navigation */
@@ -411,6 +478,9 @@ async function openAccount(id) {
   try {
     await api(`/api/accounts/${id}/open`, { method: 'POST' })
     state.selected.clear()
+    // The contacts selection is a separate set from the send picker's, and it was left armed
+    // across a switch: a delete on the new account would have hit the old account's ids.
+    state.selContacts.clear()
     state.editingTemplate = null
     // Everything that belongs to the account has to be re-read on a switch: the saved replies and
     // groups of the previous number used to stay on screen and in the "/" picker.
@@ -543,6 +613,7 @@ async function loadChats({ append = false } = {}) {
     refreshChatBadge()
   } catch (err) {
     toast(err.message, 'err')
+    if (!append) loadFailed('#chat-list', 'المحادثات مجابتش. جرّب تاني، ولو فضلت كده اتأكد إن النت شغال.', () => loadChats())
   }
 }
 
@@ -748,6 +819,7 @@ async function loadAutoView() {
     renderAutoView()
   } catch (err) {
     toast(err.message, 'err')
+    loadFailed('#auto-rules', 'إعدادات الرد التلقائي مجابتش. جرّب تاني.', () => loadAutoView())
   }
 }
 
@@ -799,6 +871,19 @@ function renderMisses(items) {
     : '<div class="empty"><div class="empty-title">مفيش أسئلة محوّلة</div><div class="empty-hint">أي سؤال البوت ميعرفش يرد عليه هيظهر هنا بدل ما يرد بكلام من عنده.</div></div>'
 }
 
+/* The value last written into an auto-reply field. A re-render writes only over a field he has not
+   touched since, so saving one setting cannot wipe a half-written reply in another box. */
+const autoDrafts = new Map()
+function setDraft(selector, value) {
+  const el = $(selector)
+  if (!el) return
+  const v = value == null ? '' : String(value)
+  const last = autoDrafts.has(selector) ? autoDrafts.get(selector) : ''
+  if (el.value !== last && el.value !== v) return
+  el.value = v
+  autoDrafts.set(selector, v)
+}
+
 function renderAutoView() {
   const data = state.auto || { config: {}, rules: [], stats: {} }
   const config = data.config || {}
@@ -808,13 +893,13 @@ function renderAutoView() {
   $('#auto-enabled').checked = on
   $('#auto-state').className = on ? 'hint auto-on' : 'hint'
   $('#auto-use-hours').checked = !!config.useHours
-  $('#auto-from').value = config.openFrom || '09:00'
-  $('#auto-to').value = config.openTo || '23:00'
-  $('#auto-closed').value = config.closedReply || ''
+  setDraft('#auto-from', config.openFrom || '09:00')
+  setDraft('#auto-to', config.openTo || '23:00')
+  setDraft('#auto-closed', config.closedReply || '')
   const forb = $('#auto-forbidden')
-  if (forb) forb.value = (config.forbidden || []).join('\n')
-  if ($('#auto-greeting')) $('#auto-greeting').value = config.greetingReply || ''
-  if ($('#auto-menu')) $('#auto-menu').value = config.menu || ''
+  if (forb) setDraft('#auto-forbidden', (config.forbidden || []).join('\n'))
+  setDraft('#auto-greeting', config.greetingReply || '')
+  setDraft('#auto-menu', config.menu || '')
   $('#auto-count').textContent = rules.length ? count(rules.length, 'كلمة', 'كلمتين', 'كلمات') : 'مفيش كلمات'
   // Say the state in one sentence that cannot be read two ways: rules saved but not switched on
   // means nothing is being sent, and the screen has to say exactly that.
@@ -895,8 +980,13 @@ async function openThread(phone, name = '') {
   api(`/api/chats/${state.threadPhone}/read`, { method: 'POST' }).then(() => refreshChatBadge()).catch(() => {})
 }
 
-async function loadThread({ before = null, keep = false } = {}) {
+async function loadThread({ before = null, keep = false, fromEvent = false } = {}) {
   if (!state.threadPhone) return
+  // Was the newest message in view before this refresh? If he scrolled up to read, a message
+  // arriving in the background must not yank him back to the bottom.
+  const boxBefore = $('#thread-messages')
+  const wasAtBottom = !boxBefore || boxBefore.scrollHeight - boxBefore.scrollTop - boxBefore.clientHeight < 80
+  const prevTop = boxBefore ? boxBefore.scrollTop : 0
   try {
     const q = state.threadQuery ? `&q=${encodeURIComponent(state.threadQuery)}` : ''
     const data = await api(`/api/chats/${state.threadPhone}/messages?limit=60${before ? `&before=${encodeURIComponent(before)}` : ''}${q}`)
@@ -909,7 +999,7 @@ async function loadThread({ before = null, keep = false } = {}) {
     renderThread()
     if (!before) {
       const box = $('#thread-messages')
-      if (box) box.scrollTop = box.scrollHeight
+      if (box) box.scrollTop = fromEvent && !wasAtBottom ? prevTop : box.scrollHeight
     }
   } catch (err) {
     toast(err.message, 'err')
@@ -1063,6 +1153,7 @@ async function loadContacts() {
     $('#c-next').disabled = to >= data.total
   } catch (err) {
     toast(err.message, 'err')
+    loadFailed('#contacts-list', 'الأرقام مجابتش. جرّب تاني.', () => loadContacts())
   }
 }
 
@@ -1988,6 +2079,50 @@ async function loadSettingsView() {
   if ($('#set-sync')) $('#set-sync').checked = state.settings.syncContacts !== false
   if ($('#settings-status')) $('#settings-status').textContent = ''
   renderLockCard()
+  renderWorkerCard()
+}
+
+/** The optional outside bot: what is set, never the key itself. */
+/* What the test button says. Each failure has one sentence that names the thing to fix, and the
+   exact answer from the bot is always shown underneath so nothing has to be guessed. */
+function workerTestMessage(res) {
+  const raw = String(res?.raw || '').trim()
+  const shown = raw ? `\n\nالرد زي ما رجع: ${raw.slice(0, 400)}` : ''
+  if (res?.ok && res.hit) return `البوت رد على السؤال.\nالجواب: ${res.hit.answer}\nدرجة المطابقة: ${res.hit.score ?? 'مش مذكورة'}${shown}`
+  switch (res?.reason) {
+    case 'not-configured':
+      return 'مفيش رابط بوت أو مفتاح محفوظ. حط الاتنين في الخانات اللي فوق واحفظ، وبعدين جرّب تاني.'
+    case 'http':
+      if (res.status === 401 || res.status === 403)
+        return `البوت رفض المفتاح (${res.status}). المفتاح اللي في الخانة مش هو اللي متسجل عند البوت.${shown}`
+      if (res.status === 404) return `مفيش مسار /api/answer على الرابط ده (404). اتأكد إن الرابط هو رابط البوت نفسه.${shown}`
+      if (res.status >= 500) return `البوت وقع أو عنده مشكلة (${res.status}). جرّب تاني بعد شوية.${shown}`
+      return `البوت رد بخطأ ${res.status}.${shown}`
+    case 'timeout':
+      return `البوت مفتحش السؤال في ${Math.round((res.timeoutMs || 4000) / 1000)} ثانية. يا إما النت بطيء، يا إما البوت واقف. جرّب تاني.`
+    case 'network':
+      return `مش عارف أوصل للبوت أصلاً. اتأكد إن الرابط مكتوب صح وإن فيه نت.${shown}`
+    case 'not-json':
+      return `البوت رد بحاجة مش JSON، فمش قادر أقرا الجواب.${shown}`
+    case 'no-match':
+      return `البوت شغال ورد، بس مفيش جواب مطابق للسؤال ده.${shown}`
+    default:
+      return `مفيش رد واضح من البوت.${shown}`
+  }
+}
+
+function renderWorkerCard() {
+  const w = state.settings.autoReply?.worker || {}
+  if ($('#worker-url')) $('#worker-url').value = w.url || ''
+  if ($('#worker-client')) $('#worker-client').value = w.clientId ?? ''
+  if ($('#worker-enabled')) $('#worker-enabled').checked = !!w.enabled
+  const key = $('#worker-key')
+  if (key) {
+    key.value = ''
+    key.placeholder = w.hasKey ? 'مفتاح محفوظ. سيب المكان فاضي لو مش عايز تغيّره' : 'المفتاح، بيتحفظ على الجهاز بس'
+  }
+  const stateEl = $('#worker-state')
+  if (stateEl) stateEl.textContent = w.enabled ? (w.hasKey ? 'شغال' : 'شغال، بس مفيش مفتاح') : 'مقفول'
 }
 
 async function loadProfile() {
@@ -2481,6 +2616,23 @@ async function dispatchAct(el, act, id) {
   if (act === 'use-tpl') {
     const t = state.templates.find((x) => x.id === id)
     if (!t) return
+    const box = $('#message')
+    const typed = box ? box.value.trim() : ''
+    // A template replaces the message box. If he already wrote something else there, say what is
+    // about to happen instead of throwing his words away on one tap.
+    if (typed && typed !== t.body.trim()) {
+      confirmSheet({
+        title: 'تحط القالب بدل الرسالة؟',
+        text: `الرسالة اللي كتبتها هتتشال وتتحط مكانها رسالة القالب «${t.name}».`,
+        confirmLabel: 'حط القالب',
+        onConfirm: async () => {
+          switchView('send')
+          $('#message').value = t.body
+          renderPlan()
+        },
+      })
+      return
+    }
     switchView('send')
     $('#message').value = t.body
     renderPlan()
@@ -2497,6 +2649,40 @@ async function dispatchAct(el, act, id) {
     if (tagsRow) tagsRow.hidden = state.target !== 'tags'
     if (state.target === 'tags') fillAudienceTags()
     renderPlan()
+    return
+  }
+  if (act === 'worker-save') {
+    const status = $('#worker-status')
+    const url = ($('#worker-url')?.value || '').trim()
+    const keyInput = ($('#worker-key')?.value || '').trim()
+    // Their client ids are strings, so this stays a string: coercing it to a number would send null.
+    const clientId = String($('#worker-client')?.value ?? '').trim() || null
+    const enabled = !!$('#worker-enabled')?.checked
+    if (enabled && !url) return (status.textContent = 'اكتب عنوان البوت الأول.')
+    const current = state.settings.autoReply?.worker || {}
+    const worker = { enabled, url, clientId, timeoutMs: current.timeoutMs || 4000, key: keyInput || undefined }
+    try {
+      const out = await api('/api/auto/config', { method: 'POST', body: { worker: { ...current, ...worker, ...(keyInput ? { key: keyInput } : {}) } } })
+      state.settings = { ...state.settings, autoReply: out.config || state.settings.autoReply }
+      renderWorkerCard()
+      status.textContent = 'اتحفظ.'
+      toast('البوت الخارجي اتحفظ.', 'ok')
+    } catch (err) {
+      status.textContent = err.message
+    }
+    return
+  }
+  if (act === 'worker-test') {
+    const out = $('#worker-test-out')
+    const question = ($('#worker-test-q')?.value || '').trim()
+    if (!question) return (out.textContent = 'اكتب سؤال تجربة الأول.')
+    out.textContent = 'بيسأل البوت…'
+    try {
+      const res = await api('/api/auto/worker/test', { method: 'POST', body: { question } })
+      out.textContent = workerTestMessage(res)
+    } catch (err) {
+      out.textContent = `مش عارف أوصل للسيرفر: ${err.message}`
+    }
     return
   }
   if (act === 'stat-go') {
@@ -3049,6 +3235,8 @@ $('#reply-text').addEventListener('keydown', (event) => {
       const step = event.key === 'ArrowDown' ? 1 : -1
       const n = slash.items.length
       if (n) slash.index = (slash.index + step + n) % n
+    const active = $('#slash-menu .slash-item.is-active')
+    if (active && typeof active.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' })
       renderSlashMenu()
       return
     }
@@ -3168,6 +3356,23 @@ $('#restore-file').addEventListener('change', async (event) => {
   }
 })
 
+/* ------------------------------------------------------------------- viewport */
+
+/* The visible height changes with the keyboard and the address bar. --vh carries it so the thread
+   can size itself to what is actually on screen instead of what the layout thinks is there. */
+function syncViewportHeight() {
+  const vv = window.visualViewport
+  const h = Math.round((vv && vv.height) || window.innerHeight || 0)
+  if (h > 0) document.documentElement.style.setProperty('--vh', `${h}px`)
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewportHeight)
+  window.visualViewport.addEventListener('scroll', syncViewportHeight)
+}
+window.addEventListener('resize', syncViewportHeight)
+window.addEventListener('orientationchange', () => setTimeout(syncViewportHeight, 150))
+syncViewportHeight()
+
 /* ------------------------------------------------------------------- SSE */
 
 function connectEvents() {
@@ -3201,7 +3406,7 @@ function connectEvents() {
         clearTimeout(window.__chatReload)
         window.__chatReload = setTimeout(() => loadChats(), 700)
       }
-      if (state.view === 'thread' && payload.data?.phone === state.threadPhone) loadThread()
+      if (state.view === 'thread' && payload.data?.phone === state.threadPhone) loadThread({ fromEvent: true })
     }
     if (payload.type === 'campaign' && state.view === 'campaigns') loadCampaigns()
   }
