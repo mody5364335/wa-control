@@ -213,6 +213,18 @@ CREATE TABLE IF NOT EXISTS auto_misses (
 );
 CREATE INDEX IF NOT EXISTS auto_misses_open_idx ON auto_misses(handled, at DESC);
 
+-- The chat list WhatsApp itself sends (chats.set / chats.upsert). Without this the conversation
+-- list only knows chats that have a stored message, so a linked device with contacts but no
+-- history showed an empty list.
+CREATE TABLE IF NOT EXISTS wa_chats (
+  phone TEXT PRIMARY KEY,
+  name TEXT,
+  unread INTEGER NOT NULL DEFAULT 0,
+  last_at TEXT,
+  is_group INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
 -- Per conversation: what the list needs that the messages themselves do not say.
 CREATE TABLE IF NOT EXISTS chat_state (
   chat_phone TEXT PRIMARY KEY,
@@ -684,13 +696,26 @@ export function invalidWhatsAppContacts() {
  * Removes those rows. Only contacts that arrived from WhatsApp are considered, so a number typed
  * in by hand is never touched, and only ones that cannot be a phone number are removed.
  */
-export function purgeInvalidWhatsAppContacts() {
+export async function purgeInvalidWhatsAppContacts({ chunk = 200 } = {}) {
   if (!isOpen()) return { removed: 0 }
   const rows = invalidWhatsAppContacts()
+  if (!rows.length) return { removed: 0 }
+  // On a phone the database is sql.js on asm.js and every statement is slow. Deleting five
+  // thousand rows in one pass blocks the single thread for minutes, which is what made the
+  // heartbeat decide the server was dead. Chunks with a yield between them keep it answering.
   const del = db.prepare('DELETE FROM contacts WHERE id = ?')
-  for (const row of rows) del.run(row.id)
-  if (rows.length) logActivity('contact.purge', `${rows.length}`)
-  return { removed: rows.length }
+  let removed = 0
+  for (let i = 0; i < rows.length; i += chunk) {
+    db.exec('BEGIN')
+    for (const row of rows.slice(i, i + chunk)) {
+      del.run(row.id)
+      removed += 1
+    }
+    db.exec('COMMIT')
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  if (removed) logActivity('contact.purge', `${removed}`)
+  return { removed }
 }
 
 export function setTags(contactId, tags = []) {
@@ -912,6 +937,7 @@ const DEFAULT_SETTINGS = {
     openTo: '23:00',
     days: [0, 1, 2, 3, 4, 5, 6],
     closedReply: '',
+    forbidden: [],
   },
 }
 
@@ -1316,25 +1342,62 @@ const chatName = (phone) => {
  * Same discipline as the contacts list: the page is small, and the per-chat detail for it comes
  * from one query, not one query per chat.
  */
+/** Stores the chats WhatsApp hands over. Groups keep their subject as the name. */
+export function upsertWhatsAppChats(list = []) {
+  if (!isOpen()) return { stored: 0 }
+  const stmt = db.prepare(
+    `INSERT INTO wa_chats (phone, name, unread, last_at, is_group, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(phone) DO UPDATE SET
+       name = CASE WHEN excluded.name IS NOT NULL AND excluded.name <> '' THEN excluded.name ELSE wa_chats.name END,
+       unread = excluded.unread,
+       last_at = COALESCE(excluded.last_at, wa_chats.last_at),
+       is_group = excluded.is_group,
+       updated_at = excluded.updated_at`,
+  )
+  let stored = 0
+  const at = now()
+  for (const chat of list || []) {
+    const id = String(chat?.id || chat?.jid || '')
+    if (!id || id === 'status@broadcast' || id.startsWith('status@')) continue
+    const isGroup = id.endsWith('@g.us')
+    const digits = id.split('@')[0].replace(/\D/g, '')
+    if (!digits) continue
+    const ts = Number(chat?.conversationTimestamp) || 0
+    const lastAt = ts ? new Date(ts * 1000).toISOString() : null
+    stmt.run(digits, chat?.name || chat?.subject || '', Number(chat?.unreadCount) || 0, lastAt, isGroup ? 1 : 0, at)
+    stored += 1
+  }
+  return { stored }
+}
+
 export function chatList({ q = '', limit = 40, page = 1 } = {}) {
   const size = Math.min(Math.max(Number(limit) || 40, 1), CHAT_PAGE_MAX)
   const offset = (Math.max(Number(page) || 1, 1) - 1) * size
   const like = `%${q}%`
-  const where = q ? "WHERE (m.chat_phone LIKE ? OR IFNULL(c.name, '') LIKE ?)" : ''
   const params = q ? [like, like] : []
 
+  // A conversation is either one with a stored message or one WhatsApp itself listed (chats.set /
+  // chats.upsert). Only reading the messages table meant a freshly linked phone, which has the
+  // contact list but no history yet, showed an empty conversation list.
+  const source = `
+    SELECT m.chat_phone AS phone, MAX(m.sent_at) AS last_at, 0 AS pinned, IFNULL(c.name, '') AS name, 0 AS unread
+      FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone
+     GROUP BY m.chat_phone
+    UNION ALL
+    SELECT w.phone AS phone, w.last_at AS last_at, 0 AS pinned, IFNULL(NULLIF(w.name, ''), IFNULL(c2.name, '')) AS name, w.unread AS unread
+      FROM wa_chats w LEFT JOIN contacts c2 ON c2.phone = w.phone
+  `
+  const filter = q ? 'WHERE (phone LIKE ? OR name LIKE ?)' : ''
+
   const total = db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM (SELECT m.chat_phone FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone ${where} GROUP BY m.chat_phone)`,
-    )
+    .prepare(`SELECT COUNT(*) AS n FROM (SELECT phone FROM (${source}) ${filter} GROUP BY phone)`)
     .get(...params).n
 
   const rows = db
     .prepare(
-      `SELECT m.chat_phone AS phone, MAX(m.sent_at) AS lastAt, IFNULL(MAX(s.pinned), 0) AS pinned
-       FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone
-       LEFT JOIN chat_state s ON s.chat_phone = m.chat_phone ${where}
-       GROUP BY m.chat_phone ORDER BY pinned DESC, lastAt DESC LIMIT ? OFFSET ?`,
+      `SELECT phone, MAX(last_at) AS lastAt, MAX(pinned) AS pinned, MAX(name) AS chatName, MAX(unread) AS chatUnread
+         FROM (${source}) ${filter}
+       GROUP BY phone ORDER BY lastAt DESC LIMIT ? OFFSET ?`,
     )
     .all(...params, size, offset)
   if (!rows.length) return { total, page: Number(page) || 1, limit: size, chats: [] }
@@ -1361,13 +1424,13 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
       const last = lastBy.get(r.phone) || {}
       return {
         phone: r.phone,
-        name: nameBy.get(r.phone) || '',
+        name: nameBy.get(r.phone) || r.chatName || '',
         lastAt: r.lastAt,
         lastBody: last.body || '',
         lastKind: last.kind || 'text',
         lastDirection: last.direction || 'in',
         lastStatus: last.status || null,
-        unread: unreadBy.get(r.phone) || 0,
+        unread: unreadBy.get(r.phone) ?? r.chatUnread ?? 0,
         pinned: !!r.pinned,
       }
     }),
@@ -1831,15 +1894,23 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
     return { action: 'reply', kind: 'closed', reply, ruleId: null }
   }
 
+  // Anything he wrote as a never-say line stops the answer before it leaves: a reply that contains
+  // one is not sent at all, and the question joins the queue for him instead.
+  const forbidden = (Array.isArray(config.forbidden) ? config.forbidden : []).map((w) => normalise(w)).filter(Boolean)
+  const breaksRule = (reply) => {
+    const said = ` ${normalise(reply)} `
+    return forbidden.some((phrase) => said.includes(` ${phrase} `))
+  }
+
   const fact = knowledgeMatch(text)
-  if (fact) {
+  if (fact && !breaksRule(fact.answer)) {
     knowledgeHit(fact.id)
     autoHandledMark(messageId, phone, 'knowledge')
     return { action: 'reply', kind: 'knowledge', reply: fact.answer, ruleId: null, knowledgeId: fact.id }
   }
 
   const hit = matchingRule(text)
-  if (hit) {
+  if (hit && !breaksRule(hit.reply)) {
     autoHandledMark(messageId, phone, 'rule')
     return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
   }
@@ -1868,9 +1939,16 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
     const reply = String(config.closedReply || '').trim()
     return reply ? { action: 'reply', kind: 'closed', reply } : { action: 'closed', note: 'بره المواعيد ومفيش رد للمواعيد.' }
   }
+  const forbidden = (Array.isArray(config.forbidden) ? config.forbidden : []).map((w) => normalise(w)).filter(Boolean)
+  const breaksRule = (reply) => {
+    const said = ` ${normalise(reply)} `
+    return forbidden.some((phrase) => said.includes(` ${phrase} `))
+  }
   const fact = knowledgeMatch(text)
+  if (fact && breaksRule(fact.answer)) return { action: 'none', note: 'الرد فيه كلمة من الممنوعات، فهيتحول لك بدل ما يتبعت.' }
   if (fact) return { action: 'reply', kind: 'knowledge', reply: fact.answer, knowledgeId: fact.id, note: 'الرد من المعلومات المحفوظة.' }
   const hit = matchingRule(text)
+  if (hit && breaksRule(hit.reply)) return { action: 'none', note: 'الرد فيه كلمة من الممنوعات، فهيتحول لك بدل ما يتبعت.' }
   if (hit) return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
   return { action: 'none', note: 'مفيش معلومة ولا كلمة متطابقة، فالسؤال هيتحول لك.' }
 }
@@ -2034,4 +2112,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-                    }
+  }
