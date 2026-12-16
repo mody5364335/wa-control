@@ -86,8 +86,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.28'
-export const BUILD = '36'
+export const VERSION = '1.0.29'
+export const BUILD = '37'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -159,7 +159,10 @@ app.use((req, res, next) => {
   console.log(`[req] ${label} start`)
   res.on('finish', () => {
     finished = true
-    console.log(`[req] ${label} -> ${res.statusCode} ${Date.now() - startedAt}ms`)
+    const took = Date.now() - startedAt
+    console.log(`[req] ${label} -> ${res.statusCode} ${took}ms`)
+    // A route that holds the loop this long is why the phone thinks the server died; name it.
+    if (took > 2000) console.log(`[req] SLOW ${label} held the loop for ${took}ms`)
   })
   res.on('close', () => {
     if (!finished) console.error(`[req] ${label} CLOSED without a response after ${Date.now() - startedAt}ms`)
@@ -619,7 +622,7 @@ app.get('/api/contacts/invalid', (req, res) => {
   res.json({ count: rows.length, sample: rows.slice(0, 5).map((r) => r.phone) })
 })
 
-app.post('/api/contacts/purge-invalid', (req, res) => res.json(purgeInvalidWhatsAppContacts()))
+app.post('/api/contacts/purge-invalid', wrap(async (req, res) => res.json(await purgeInvalidWhatsAppContacts())))
 
 app.get('/api/contacts/export', wrap(async (req, res) => {
   const rows = contactsAll(exportFilters(req))
