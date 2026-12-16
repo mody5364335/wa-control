@@ -415,12 +415,13 @@
         <div class="card">
           <div class="card-head"><h2>الرسالة</h2><span class="hint" id="msg-count"></span></div>
           <div class="tpl-chips" id="tpl-chips"></div>
-          <textarea id="message" class="field textarea" rows="5" placeholder="اكتب الرسالة"></textarea>
+          <textarea id="message" class="field textarea" rows="3" placeholder="اكتب الرسالة"></textarea>
+          <p class="hint" style="margin-top:6px">{name} بيتبدل باسم الشخص، و{phone} برقمه، و{A} بعمود من ملف الإكسل اللي استوردته.</p>
           <div class="row row-between">
             <div class="tokens" id="tokens">
               <button class="token" data-act="insert-token" data-token="{name}">{name}</button>
               <button class="token" data-act="insert-token" data-token="{phone}">{phone}</button>
-              <button class="token" data-act="insert-token" data-token="{A}">{A}</button>
+              <button class="token" data-act="insert-token" data-token="{A}" title="عمود من ملف الإكسل">{A} · عمود</button>
             </div>
             <label class="btn btn-quiet file-btn">صورة<input type="file" id="image" accept="image/*" hidden /></label>
           </div>
