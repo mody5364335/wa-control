@@ -22,6 +22,7 @@ static const NSInteger kFailuresBeforeError = 6;
 @property (strong, nonatomic) UILabel *statusLabel;
 @property (strong, nonatomic) UIButton *retryButton;
 @property (strong, nonatomic) NSTimer *heartbeat;
+@property (strong, nonatomic) NSTimer *recovery;
 @property (nonatomic) NSInteger attempts;
 @property (nonatomic) NSInteger consecutiveFailures;
 @property (nonatomic) BOOL nodeGone;
@@ -178,6 +179,47 @@ static const NSInteger kFailuresBeforeError = 6;
     }] resume];
 }
 
+// A server that missed a few probes is not necessarily gone: the phone's engine can be held for a
+// while by one long job, and it answers again on its own. Watch it slowly from the error page and
+// put the panel back by itself, so a busy minute never costs him a restart or a tap.
+- (void)startRecoveryProbe {
+    [self.recovery invalidate];
+    if (self.nodeGone) return;
+    __weak typeof(self) weakSelf = self;
+    self.recovery = [NSTimer scheduledTimerWithTimeInterval:6.0 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf probeForRecovery];
+    }];
+}
+
+- (void)probeForRecovery {
+    if (!self.showingError || self.nodeGone) {
+        [self.recovery invalidate];
+        return;
+    }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:kStateURL]];
+    request.timeoutInterval = 8;
+    request.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger code = [(NSHTTPURLResponse *)response statusCode];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!weakSelf.showingError || weakSelf.nodeGone) return;
+            if (code >= 200 && code < 400) {
+                WALog(@"heartbeat: the server answered again, putting the panel back");
+                [weakSelf.recovery invalidate];
+                weakSelf.showingError = NO;
+                weakSelf.consecutiveFailures = 0;
+                weakSelf.retryButton.hidden = YES;
+                weakSelf.statusLabel.hidden = YES;
+                [weakSelf.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:kLocalURL]
+                                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                          timeoutInterval:20]];
+                [weakSelf startHeartbeat];
+            }
+        });
+    }] resume];
+}
+
 - (void)nodeExited:(NSNotification *)note {
     NSNumber *code = note.userInfo[@"code"];
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -191,6 +233,7 @@ static const NSInteger kFailuresBeforeError = 6;
 }
 
 - (void)retry {
+    [self.recovery invalidate];
     self.nodeGone = NO;
     self.showingError = NO;
     self.attempts = 0;
@@ -206,6 +249,7 @@ static const NSInteger kFailuresBeforeError = 6;
 - (void)showError:(NSString *)reason {
     self.showingError = YES;
     [self.heartbeat invalidate];
+    [self startRecoveryProbe];
     self.statusLabel.hidden = YES;
     self.webView.hidden = NO;
     self.retryButton.hidden = NO;
