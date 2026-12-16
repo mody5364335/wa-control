@@ -7,6 +7,7 @@ import fs2 from 'node:fs'
 import { createRequire } from 'node:module'
 import {
   upsertWhatsAppContacts,
+  groupSetMembersAsync,
   upsertWhatsAppChats,
   db,
   isOpen as dbIsOpen,
@@ -149,7 +150,7 @@ export async function syncContacts({ force = false } = {}) {
   }
 
   const list = [...seenContacts.values(), ...extra]
-  const { added, skipped } = upsertWhatsAppContacts(list)
+  const { added, skipped } = await upsertWhatsAppContacts(list)
 
   const number = state.me?.number ? `+${state.me.number}` : ''
   const groupName = number ? `جهات واتساب · ${number}` : 'جهات واتساب'
@@ -166,7 +167,7 @@ export async function syncContacts({ force = false } = {}) {
   } else if (group.name !== groupName) {
     group = groupUpdate(group.id, { name: groupName })
   }
-  if (group && ids.length) groupUpdate(group.id, { contactIds: ids })
+  if (group && ids.length) await groupSetMembersAsync(group.id, ids)
   if (group) settingsSave({ waGroupId: group.id })
 
   const total = db.prepare('SELECT COUNT(*) AS n FROM contacts').get().n
@@ -176,8 +177,8 @@ export async function syncContacts({ force = false } = {}) {
   return result
 }
 
-function onContacts(list) {
-  const { added } = upsertWhatsAppContacts(list)
+async function onContacts(list) {
+  const { added } = await upsertWhatsAppContacts(list)
   if (added) emit('contacts', { count: contactCount() })
 }
 
