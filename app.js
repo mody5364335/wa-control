@@ -1401,11 +1401,32 @@ function renderTemplates() {
 
 /* -------------------------------------------------------------------- send */
 
+/** The two label lists: every label he has, in both the include and the exclude picker. */
+function fillAudienceTags() {
+  const inc = $('#tags-include')
+  const exc = $('#tags-exclude')
+  if (!inc || !exc) return
+  const keep = (sel) => new Set([...sel.selectedOptions].map((o) => o.value))
+  const incKeep = keep(inc)
+  const excKeep = keep(exc)
+  const options = (state.tags || [])
+    .map((t) => `<option value="${t.id}">${esc(t.name)}</option>`)
+    .join('')
+  inc.innerHTML = options
+  exc.innerHTML = options
+  for (const o of inc.options) o.selected = incKeep.has(o.value)
+  for (const o of exc.options) o.selected = excKeep.has(o.value)
+}
+
+
 function targetBody() {
+  const picked = (sel) => [...(document.querySelector(sel)?.selectedOptions || [])].map((o) => Number(o.value)).filter(Boolean)
   return {
     type: state.target,
     groupId: state.target === 'group' ? Number(state.groupId) : undefined,
     ids: state.target === 'selected' ? [...state.selected] : undefined,
+    include: state.target === 'tags' ? picked('#tags-include') : undefined,
+    exclude: state.target === 'tags' ? picked('#tags-exclude') : undefined,
   }
 }
 
@@ -1500,6 +1521,13 @@ function renderPlan() {
         ? `${count(data.total, 'مستلم', 'مستلمين', 'مستلمين', 'مستلم')} · ${count(data.batchCount, 'دفعة', 'دفعتين', 'دفعات')} · ${num(data.batchSize)} في الدفعة`
         : 'مفيش مستلمين مطابقين.'
       renderReadiness($('#readiness'), data.readiness, false)
+      const note = $('#tags-note')
+      if (note && data.audience) {
+        const a = data.audience
+        note.textContent = `الوسوم دي عليها ${count(a.matched, 'رقم', 'رقمين', 'أرقام')}، واستنيت ${count(a.excluded, 'رقم', 'رقمين', 'أرقام')}، فيهم ${count(a.dnc, 'ممنوع', 'ممنوعين', 'ممنوعين')} من الرسائل، فهيوصل ${count(data.total, 'رقم', 'رقمين', 'أرقام')}.`
+      } else if (note && state.target === 'tags') {
+        note.textContent = 'سيب «ياخد» فاضي لو عايز كل الأرقام ما عدا المستثنين. الممنوعين من الرسائل بيتشالوا لوحدهم.'
+      }
       $('#msg-count').textContent = $('#message').value.trim() ? `${num($('#message').value.trim().length)} حرف` : ''
     } catch {
       /* ignore */
@@ -2396,6 +2424,9 @@ document.addEventListener('click', async (event) => {
       $$('#target-seg button').forEach((b) => b.classList.toggle('is-active', b === el))
       $('#group-row').hidden = state.target !== 'group'
       $('#picker-block').hidden = state.target !== 'selected'
+      const tagsRow = $('#tags-row')
+      if (tagsRow) tagsRow.hidden = state.target !== 'tags'
+      if (state.target === 'tags') fillAudienceTags()
       renderPlan()
       return
     }
@@ -2909,6 +2940,10 @@ $('#contact-search').addEventListener('input', () => {
 })
 $('#message').addEventListener('input', renderPlan)
 ;['#batch-size', '#batch-pause', '#delay-min', '#delay-max'].forEach((sel) => $(sel).addEventListener('input', renderPlan))
+;['#tags-include', '#tags-exclude'].forEach((sel) => {
+  const el = $(sel)
+  if (el) el.addEventListener('change', renderPlan)
+})
 $('#group-select').addEventListener('change', (event) => {
   state.groupId = event.target.value
   const group = state.groups.find((g) => g.id === Number(state.groupId))
