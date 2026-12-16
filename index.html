@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5, user-scalable=yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="theme-color" content="#f7f8f9" />
@@ -327,20 +327,30 @@
         <div id="contacts-invalid"></div>
         <div class="card">
           <div class="filters">
-            <input id="c-search" class="field" placeholder="ابحث بالاسم أو الرقم" inputmode="search" />
-            <select id="c-group" class="field slim"></select>
-            <select id="c-tag" class="field slim"></select>
-            <select id="c-sort" class="field slim">
+            <input id="c-search" class="field" placeholder="ابحث بالاسم أو الرقم" inputmode="search" aria-label="ابحث بالاسم أو الرقم" />
+            <!-- Each filter says what it filters: a dropdown showing only a group name does not tell
+                 you that it is the group filter. -->
+            <label class="filter-field"><span class="filter-label">المجموعة</span>
+              <select id="c-group" class="field slim" aria-label="فلتر المجموعة"></select>
+            </label>
+            <label class="filter-field"><span class="filter-label">الوسم</span>
+              <select id="c-tag" class="field slim" aria-label="فلتر الوسم"></select>
+            </label>
+            <label class="filter-field"><span class="filter-label">الترتيب</span>
+              <select id="c-sort" class="field slim" aria-label="ترتيب الأرقام">
               <option value="name">الاسم (أ - ي)</option>
               <option value="newest">الأحدث إضافة</option>
               <option value="oldest">الأقدم إضافة</option>
-              <option value="updated">آخر تعديل</option>
-            </select>
-            <select id="c-dnc" class="field slim">
-              <option value="">كل الأرقام</option>
-              <option value="0">مش ممنوع</option>
-              <option value="1">الممنوعين فقط</option>
-            </select>
+                <option value="updated">آخر تعديل</option>
+              </select>
+            </label>
+            <label class="filter-field"><span class="filter-label">المنع</span>
+              <select id="c-dnc" class="field slim" aria-label="فلتر الممنوعين">
+                <option value="">كل الأرقام</option>
+                <option value="0">مش ممنوع</option>
+                <option value="1">الممنوعين فقط</option>
+              </select>
+            </label>
           </div>
           <div class="picker-tools" id="contacts-tools">
             <div class="row-tight">
@@ -608,6 +618,18 @@
           </div>
         </div>
 
+        <div class="card">
+          <div class="card-head"><h2>بوت خارجي (اختياري)</h2><span class="hint" id="worker-state">مقفول</span></div>
+          <p class="hint">لو عندك بوت بيرد على الأسئلة على سيرفر تاني، التطبيق يسأله الأول. لو مقفول أو مش رد، بيرد من المعلومات اللي عندك هنا.</p>
+          <label>العنوان<input id="worker-url" class="field" dir="ltr" placeholder="https://example.workers.dev" /></label>
+          <label style="margin-top:8px">المفتاح<input id="worker-key" class="field" dir="ltr" type="password" autocomplete="off" placeholder="المفتاح، بيتحفظ على الجهاز بس" /></label>
+          <label style="margin-top:8px">معرّف العميل عند البوت<input id="worker-client" class="field" dir="ltr" placeholder="زي ما هو عند البوت، رقم أو نص" /></label>
+          <label class="check" style="margin-top:10px"><input type="checkbox" id="worker-enabled" /> شغّل البوت الخارجي</label>
+          <div class="row" style="margin-top:8px"><button class="btn btn-primary btn-sm" data-act="worker-save">حفظ</button><span class="hint" id="worker-status"></span></div>
+          <label style="margin-top:12px">جرّب سؤال<input id="worker-test-q" class="field" placeholder="اكتب سؤال تجربة، مش رسالة عميل حقيقي" /></label>
+          <div class="row" style="margin-top:8px"><button class="btn btn-ghost btn-sm" data-act="worker-test">جرّب</button></div>
+          <div class="hint" id="worker-test-out" role="status" aria-live="polite" style="margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere"></div>
+        </div>
         <div class="card credit-card" id="about-card"></div>
       </section>
 
