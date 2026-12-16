@@ -1461,9 +1461,18 @@ export function normalizeWord(value) {
 }
 
 /** The words a message is findable by: at most eight, two characters or more, no repeats. */
+/**
+ * Splits text into words without a Unicode property escape. The iOS build runs node v18.20.4
+ * inside nodejs-mobile, which refuses /[^\p{L}\p{N}]+/ with "Invalid property name in character
+ * class" and kills the app before the window opens. These ranges cover the letters this app sees:
+ * Latin with accents, Arabic and its supplement, and Arabic presentation forms.
+ */
+const WORD_SPLIT =
+  /[^0-9A-Za-z\u00C0-\u024F\u0621-\u063A\u0641-\u064A\u0660-\u0669\u066E-\u06D3\u06F0-\u06F9\u06FA-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/
+
 export function searchTokens(text) {
   const seen = new Set()
-  for (const raw of String(text || '').split(/[^\p{L}\p{N}]+/u)) {
+  for (const raw of String(text || '').split(WORD_SPLIT)) {
     if (raw.length < 2) continue
     const word = normalizeWord(raw).slice(0, 40)
     if (word.length >= 2) seen.add(word)
@@ -1706,7 +1715,7 @@ const STOP_WORDS = ['وقف', 'ايقاف', 'الغاء', 'الغي', 'الغى'
 const ESCAPE_WORDS = ['موظف', 'موظفه', 'بشري', 'حد يرد', 'اتكلم مع حد', 'مسؤول', 'مدير', 'حد من الفريق', 'خدمه العملاء']
 
 const normalise = (text) => String(text || '')
-  .split(/[^\p{L}\p{N}]+/u)
+  .split(WORD_SPLIT)
   .map(normalizeWord)
   .filter(Boolean)
   .join(' ')
@@ -2025,4 +2034,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-}
+                    }
