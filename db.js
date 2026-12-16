@@ -2025,4 +2025,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-                  }
+}
