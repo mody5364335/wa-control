@@ -640,7 +640,7 @@ details.adv > #readiness { padding-bottom: 14px; }
 .thread-who h1 { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-who p { font-size: 12.5px; color: var(--muted); direction: rtl; text-align: start; unicode-bidi: plaintext; }
 .icon-btn {
-  flex: 0 0 auto; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: var(--panel); border-radius: 10px; cursor: pointer;
 }
 .icon-btn svg { width: 19px; height: 19px; fill: none; stroke: var(--text-2); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -715,7 +715,7 @@ details.adv > #readiness { padding-bottom: 14px; }
      tab bar, instead of a short card with a large empty area under it. */
   /* dvh follows the real visible area (address bar, keyboard), so the composer cannot end up
      under the bottom edge; vh stays as the fallback for older engines. */
-  .thread { height: calc(var(--vh, 100vh) - 270px); height: calc(100dvh - 270px); max-height: none; }
+  .thread { height: calc(var(--vh, 100vh) - 270px); max-height: none; }
 }
 /* The composer floats over the bottom of the thread, so the list keeps room for it: at full scroll
    the newest message has to clear the composer instead of running under it. */
