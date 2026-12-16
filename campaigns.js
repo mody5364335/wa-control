@@ -372,11 +372,14 @@ export async function runCampaign(id, { dryRun = false } = {}) {
 
       try {
         if (dryRun) {
+          // A rehearsal must leave the queue exactly as it was: marking the rows sent used to empty
+          // the campaign, inflate the daily counter and make the real run send nothing.
           await sleep(80)
-        } else {
-          // sendText resolves the jid through the socket itself; a bare phone number is enough.
-          await sendText(row.phone, text)
+          sentThisRun += 1
+          continue
         }
+        // sendText resolves the jid through the socket itself; a bare phone number is enough.
+        await sendText(row.phone, text)
         db.prepare(`UPDATE campaign_recipients SET status = 'sent', rendered = ?, error = NULL, sent_at = ?, updated_at = ? WHERE id = ?`).run(
           text,
           now(),
