@@ -214,6 +214,7 @@ const TITLES = {
   send: 'الإرسال',
   log: 'السجل',
   account: 'الحساب',
+  settings: 'الإعدادات',
   more: 'المزيد',
   none: 'Wa.Control',
 }
@@ -244,6 +245,8 @@ function renderView(view) {
   if (view === 'send') return loadSendView()
   if (view === 'log') return loadLog()
   if (view === 'account') return loadAccountView()
+  // الإعدادات pointed at a section that did not exist, so the row opened a blank screen.
+  if (view === 'settings') return loadSettingsView()
   if (view === 'more') return renderMore()
 }
 
@@ -1951,6 +1954,14 @@ async function loadAccountView() {
   renderStatus()
   if (s.status === 'open') loadProfile()
   loadAbout()
+}
+
+/** الإعدادات: الإرسال والقفل. The cards live in their own section now, so this fills them. */
+async function loadSettingsView() {
+  if ($('#set-max-day')) $('#set-max-day').value = state.settings.maxPerDay ?? 500
+  if ($('#set-sync')) $('#set-sync').checked = state.settings.syncContacts !== false
+  if ($('#settings-status')) $('#settings-status').textContent = ''
+  renderLockCard()
 }
 
 async function loadProfile() {
