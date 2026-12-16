@@ -8,6 +8,9 @@ on:
       - 'server.js'
       - '.github/workflows/ios.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15-intel  # Intel macOS; macos-13 is retired and the arm64 label is not available here
@@ -260,5 +263,22 @@ jobs:
           name: wa-control-unsigned-ipa
           path: out/wa-control-unsigned.ipa
           if-no-files-found: error
+
+      # One link per version, the same as the Windows build: the ipa lands on the release.
+      - name: Publish the release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          V=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' out/Payload/wa-control.app/Info.plist)
+          ASSET="out/Wa.Control-$V-unsigned.ipa"
+          cp out/wa-control-unsigned.ipa "$ASSET"
+          SIZE=$(stat -f%z "$ASSET")
+          SHA=$(shasum -a 256 "$ASSET" | cut -d' ' -f1)
+          echo "ipa $SIZE bytes, sha256 $SHA" >> "$GITHUB_STEP_SUMMARY"
+          TAG="v$V"
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "Wa.Control $V" --notes "Wa.Control $V"
+          gh release upload "$TAG" "$ASSET" --clobber
+          echo "https://github.com/${{ github.repository }}/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
 
 # re-run: 2026-12-13e — jimp for images on iOS plus the baileys fallback patch, iOS-only.
