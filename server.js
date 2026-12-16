@@ -29,6 +29,8 @@ import {
   chatSetPin,
   chatMessageByWaId,
   flushDatabase,
+  askWorkerOnce,
+  capLeft,
   lidJidFor,
   chatUnreadTotal,
   chatExportRows,
@@ -88,8 +90,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.35'
-export const BUILD = '37'
+export const VERSION = '1.0.36'
+export const BUILD = '44'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -708,9 +710,16 @@ app.post('/api/auto/misses/:id/handled', (req, res) => res.json(autoMissHandled(
 
 app.post('/api/auto/config', (req, res) => {
   const patch = req.body || {}
-  const next = { ...autoConfig(), ...patch }
+  const current = autoConfig()
+  const next = { ...current, ...patch }
+  if (patch.worker) {
+    // Merge the outside bot's settings instead of replacing them, and treat an empty key as "keep
+    // the one already stored": the page never receives the key, so it cannot send it back.
+    next.worker = { ...(current.worker || {}), ...patch.worker }
+    if (!next.worker.key) next.worker.key = current.worker?.key || ''
+  }
   settingsSave({ autoReply: next })
-  res.json({ ok: true, config: next })
+  res.json({ ok: true, config: publicSettings().autoReply })
 })
 
 app.post('/api/auto/rules', (req, res) => res.json({ rule: autoRuleCreate(req.body || {}) }))
@@ -780,6 +789,11 @@ app.post('/api/chats/:phone/send', wrap(async (req, res) => {
   const replyTo = String(req.body?.replyTo || '').trim() || null
   if (!phone) throw Object.assign(new Error('رقم مش مظبوط.'), { statusCode: 400 })
   if (!text) throw Object.assign(new Error('اكتب رسالة الأول.'), { statusCode: 400 })
+  // The daily ceiling applies to every path, not only campaigns: a manual send is exactly the kind
+  // of steady traffic that gets a number reported when nothing is watching it.
+  if (capLeft() <= 0) {
+    throw Object.assign(new Error('وصلت حد الإرسال اليومي. الحد بيتجدد بعد نص الليل، وتقدر ترفعه من الإعدادات.'), { statusCode: 429 })
+  }
 
   // A quoted reply carries the original message back to WhatsApp, so the other side sees the
   // quote too. The stored row is the source: an id that is not in this conversation is dropped
@@ -1068,8 +1082,14 @@ app.post('/api/settings', (req, res) => {
 function publicSettings() {
   const s = settingsGet()
   const lock = s.lock || {}
+  const worker = s.autoReply?.worker || {}
   return {
     ...s,
+    autoReply: {
+      ...(s.autoReply || {}),
+      // The worker key is a secret: the page may know whether one is set, never what it is.
+      worker: { enabled: !!worker.enabled, url: worker.url || '', clientId: worker.clientId ?? null, timeoutMs: worker.timeoutMs || 4000, hasKey: !!worker.key },
+    },
     lock: {
       enabled: !!(lock.enabled && lock.pinHash),
       hasPin: !!lock.pinHash,
@@ -1082,6 +1102,24 @@ function publicSettings() {
 
 // The page calls this when the app goes to the background: the portable engine keeps the database
 // in memory and writes it on a short timer, so a suspend right after a change could lose it.
+// The settings screen's "جرّب" button: one question to the outside bot, and exactly what came back.
+app.post('/api/auto/worker/test', wrap(async (req, res) => {
+  const question = String(req.body?.question || '').trim()
+  if (!question) throw Object.assign(new Error('اكتب سؤال تجربة الأول.'), { statusCode: 400 })
+  // The whole answer, including why it failed, so the card can say what happened instead of
+  // leaving him to guess whether the key, the address or the bot itself is wrong.
+  const out = await askWorkerOnce(question)
+  res.json({
+    ok: !!out.ok,
+    reason: out.reason || null,
+    status: out.status ?? null,
+    endpoint: out.endpoint || null,
+    timeoutMs: out.timeoutMs ?? null,
+    raw: out.raw || '',
+    hit: out.hit || null,
+  })
+}))
+
 app.post('/api/flush', (req, res) => res.json({ ok: flushDatabase() }))
 
 /* -------------------------------------------------------------------- lock */
