@@ -8,6 +8,8 @@ import { createRequire } from 'node:module'
 import {
   upsertWhatsAppContacts,
   groupSetMembersAsync,
+  lidJidFor,
+  purgeLidContacts,
   upsertWhatsAppChats,
   db,
   isOpen as dbIsOpen,
@@ -151,6 +153,13 @@ export async function syncContacts({ force = false } = {}) {
 
   const list = [...seenContacts.values(), ...extra]
   const { added, skipped } = await upsertWhatsAppContacts(list)
+  // Rows saved before the sync learned to skip lids are numbers he cannot send to; drop them once.
+  try {
+    const purged = purgeLidContacts()
+    if (purged.removed) console.log(`[sync] removed ${purged.removed} lid row(s) that were stored as contacts`)
+  } catch (err) {
+    console.log(`[sync] lid cleanup failed: ${err?.message || err}`)
+  }
 
   const number = state.me?.number ? `+${state.me.number}` : ''
   const groupName = number ? `جهات واتساب · ${number}` : 'جهات واتساب'
@@ -602,6 +611,14 @@ export async function resolveJid(input, { fresh = false } = {}) {
   const s = requireOpen()
   const digits = digitsOf(input)
   if (!digits) throw Object.assign(new Error('مفيش رقم في المستلم ده.'), { statusCode: 400 })
+  // A 14 to 16 digit "number" is a lid: an internal WhatsApp id, not a phone. Looking it up as a
+  // number is how a message ended up addressed to a long number that belongs to nobody.
+  if (digits.length > 13) {
+    const err = new Error('الرقم ده معرّف داخلي من واتساب مش رقم موبايل، فمش هينفع نبعتله. امسحه من الجهات واختار الرقم الحقيقي.')
+    err.statusCode = 400
+    err.lid = digits
+    throw err
+  }
 
   if (!fresh) {
     const cached = jidCache.get(digits)
@@ -638,6 +655,16 @@ const jidForm = (jid) => String(jid || '').split('@')[1] || 'unknown'
  */
 export async function sendOne({ to, text = '', image = null, options = {} }) {
   const s = requireOpen()
+  const digits = digitsOf(to)
+  // A conversation WhatsApp only ever addressed by lid: reply on the lid address it used. This is
+  // the one case where the lid is the right address, because it is the same conversation.
+  const lidJid = digits ? lidJidFor(digits) : ''
+  if (lidJid) {
+    const content = image ? { image, caption: text } : { text }
+    console.log(`[send] -> ${lidJid} (form=lid-chat)`)
+    const result = await s.sendMessage(lidJid, content, options)
+    return { result, target: { jid: lidJid, lid: lidJid, form: 'lid', cached: false, usedJid: lidJid, attempt: 'lid-chat' } }
+  }
   const target = await resolveJid(to)
   const content = image ? { image, caption: text } : { text }
   const base = { jid: target.jid, lid: target.lid, form: jidForm(target.jid), cached: target.cached }
