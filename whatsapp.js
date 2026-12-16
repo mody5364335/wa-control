@@ -9,6 +9,8 @@ import {
   upsertWhatsAppContacts,
   groupSetMembersAsync,
   lidJidFor,
+  chatMessageByWaId,
+  capLeft,
   chatUnreadKeys,
   purgeLidContacts,
   upsertWhatsAppChats,
@@ -61,6 +63,20 @@ export const state = {
 
 let sock = null
 let starting = false
+// Retry counts live in memory: they only matter for the session that is running, and the point is
+// to give up on a message that cannot be decrypted rather than to remember it forever.
+const retryCounterCache = {
+  store: new Map(),
+  get(key) {
+    return this.store.get(key) || 0
+  },
+  set(key, value) {
+    this.store.set(key, value)
+    if (this.store.size > 2000) this.store.delete(this.store.keys().next().value)
+    return this
+  },
+}
+
 let connectedVersion = null // the version array handed to makeWASocket, reported by /api/diag
 let reconnecting = false
 const listeners = new Set()
@@ -273,9 +289,15 @@ function ingestMessages(list = [], source = 'live') {
 async function autoReplyFor(rows = []) {
   for (const row of rows) {
     if (!row || row.direction !== 'in' || !row.body) continue
+    // The same daily ceiling the campaigns and the composer obey. When it is reached the automatic
+    // reply stays silent and the question is queued, instead of quietly sending past the cap.
+    if (capLeft() <= 0) {
+      console.log('[auto] daily send cap reached, not answering automatically')
+      break
+    }
     let decision = null
     try {
-      decision = decideAutoReply({ messageId: row.waId, phone: row.phone, body: row.body, sentAt: row.sentAt })
+      decision = await decideAutoReply({ messageId: row.waId, phone: row.phone, body: row.body, sentAt: row.sentAt })
     } catch (err) {
       console.log(`[auto] decision failed for ${row.waId}: ${err?.message || err}`)
       continue
@@ -337,6 +359,23 @@ export async function connect() {
       // WhatsApp sends only the chats it decides to, and the contact sync has nothing to read.
       syncFullHistory: true,
       generateHighQualityLinkPreview: false,
+      // When WhatsApp asks for a message again (a retry receipt), Baileys has to hand it back.
+      // Without getMessage it answers with nothing, the other side keeps asking, and the session
+      // ends in the bad-request loop that shows up as an unhandled rejection. The stored messages
+      // are the source, so the answer survives a restart.
+      getMessage: async (key) => {
+        try {
+          const row = key?.id ? chatMessageByWaId(key.id) : null
+          if (row && row.body) return row.kind === 'text' ? { conversation: row.body } : { conversation: row.body }
+        } catch {
+          /* a lookup failure must never throw into Baileys */
+        }
+        return { conversation: '' }
+      },
+      // Count the asks, so a message that keeps failing is given up on instead of retried forever.
+      msgRetryCounterCache: retryCounterCache,
+      // Status broadcasts and newsletters are not conversations and there is nobody to answer.
+      shouldIgnoreJid: (jid) => typeof jid === 'string' && (jid === 'status@broadcast' || jid.endsWith('@newsletter')),
     })
 
     // Baileys emits these without awaiting our handlers, so a throw inside one becomes an
@@ -850,4 +889,4 @@ export async function verifyNumbers(jids = []) {
   const result = await s.onWhatsApp(...numbers)
   const found = (result || []).filter((r) => r?.exists).map((r) => jidNumber(r.jid))
   return { checked: numbers.length, onWhatsApp: found }
-}
+                                }
