@@ -366,11 +366,15 @@ export async function connect() {
       getMessage: async (key) => {
         try {
           const row = key?.id ? chatMessageByWaId(key.id) : null
-          if (row && row.body) return row.kind === 'text' ? { conversation: row.body } : { conversation: row.body }
+          // Only a text message can be handed back as text. An image or a voice note is stored with
+          // a placeholder body ("[image]"), and resending that placeholder as the message would put
+          // a lie in the other person's thread. Anything else answers undefined, which is how Baileys
+          // says "I do not have it" - an empty message would be sent as a real empty message.
+          if (row && row.kind === 'text' && row.body) return { conversation: row.body }
         } catch {
           /* a lookup failure must never throw into Baileys */
         }
-        return { conversation: '' }
+        return undefined
       },
       // Count the asks, so a message that keeps failing is given up on instead of retried forever.
       msgRetryCounterCache: retryCounterCache,
@@ -889,4 +893,4 @@ export async function verifyNumbers(jids = []) {
   const result = await s.onWhatsApp(...numbers)
   const found = (result || []).filter((r) => r?.exists).map((r) => jidNumber(r.jid))
   return { checked: numbers.length, onWhatsApp: found }
-                                }
+}
