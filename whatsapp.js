@@ -7,6 +7,7 @@ import fs2 from 'node:fs'
 import { createRequire } from 'node:module'
 import {
   upsertWhatsAppContacts,
+  upsertWhatsAppChats,
   db,
   isOpen as dbIsOpen,
   groupCreate,
@@ -310,6 +311,20 @@ export async function connect() {
       generateHighQualityLinkPreview: false,
     })
 
+    // Baileys emits these without awaiting our handlers, so a throw inside one becomes an
+    // unhandled rejection that reads like a crash. Wrapping the emitter once covers every handler,
+    // including any added later, and never swallows the error: it is logged with its event name.
+    const rawOn = sock.ev.on.bind(sock.ev)
+    sock.ev.on = (event, listener) =>
+      rawOn(event, (...args) => {
+        try {
+          const out = listener(...args)
+          if (out && typeof out.catch === 'function') out.catch((err) => console.log(`[wa] ${event}: ${err?.message || err}`))
+        } catch (err) {
+          console.log(`[wa] ${event}: ${err?.message || err}`)
+        }
+      })
+
     sock.ev.on('creds.update', saveCreds)
 
     sock.ev.on('connection.update', async (update) => {
@@ -377,6 +392,23 @@ export async function connect() {
     sock.ev.on('contacts.update', onContacts)
     sock.ev.on('groups.upsert', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
     sock.ev.on('groups.update', (groups) => onContacts((groups || []).map((g) => ({ id: g.id, jid: g.id, name: g.subject }))))
+    // WhatsApp's own chat list. It arrives before any history and is what makes the conversation
+    // screen fill on a freshly linked phone, where the messages table is still empty.
+    const onChats = (list, label) => {
+      try {
+        const { stored } = upsertWhatsAppChats(list)
+        if (stored) {
+          console.log(`[chat] ${label}: ${stored} chat(s) stored`)
+          emit('chats', { stored })
+        }
+      } catch (err) {
+        console.log(`[chat] ${label}: ${err?.message || err}`)
+      }
+    }
+    sock.ev.on('chats.set', ({ chats }) => onChats(chats, 'chats.set'))
+    sock.ev.on('chats.upsert', (chats) => onChats(chats, 'chats.upsert'))
+    sock.ev.on('chats.update', (chats) => onChats(chats, 'chats.update'))
+
     sock.ev.on('messaging-history.set', ({ contacts, messages, isLatest }) => {
       if (contacts?.length) {
         rememberContacts(contacts)
