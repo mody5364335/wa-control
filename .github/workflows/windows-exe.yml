@@ -1,0 +1,65 @@
+name: Windows exe
+
+# One download link per version: the exe is built here and attached to a GitHub release, so a
+# 98 MB file never has to be sent through a chat app again.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'build/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/windows-exe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: npm ci
+      - name: Read the app version
+        id: version
+        run: |
+          V=$(sed -n "s/^export const VERSION = '\(.*\)'/\1/p" server.js | head -1)
+          echo "value=$V" >> "$GITHUB_OUTPUT"
+          echo "version $V"
+      - name: Fetch the Windows Node binary of the same version
+        run: |
+          V=$(node -p "process.versions.node")
+          curl -fsSL -o node.exe "https://nodejs.org/dist/v$V/win-x64/node.exe"
+          ls -l node.exe
+      - name: Build the single-file exe
+        run: node build/build-exe.mjs --target win --node-exe ./node.exe --out "dist/Wa.Control-${{ steps.version.outputs.value }}.exe"
+      - name: Record size and hash
+        id: digest
+        run: |
+          F="dist/Wa.Control-${{ steps.version.outputs.value }}.exe"
+          SIZE=$(stat -c %s "$F")
+          SHA=$(sha256sum "$F" | cut -d' ' -f1)
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "size $SIZE bytes" >> "$GITHUB_STEP_SUMMARY"
+          echo "sha256 $SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wa-control-windows-${{ steps.version.outputs.value }}
+          path: dist/Wa.Control-${{ steps.version.outputs.value }}.exe
+      - name: Publish the release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.version.outputs.value }}"
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" \
+            --title "Wa.Control ${{ steps.version.outputs.value }}" \
+            --notes "Windows build of Wa.Control ${{ steps.version.outputs.value }}. Size ${{ steps.digest.outputs.size }} bytes. sha256 ${{ steps.digest.outputs.sha }}"
+          gh release upload "$TAG" "dist/Wa.Control-${{ steps.version.outputs.value }}.exe" --clobber
+          echo "https://github.com/${{ github.repository }}/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
