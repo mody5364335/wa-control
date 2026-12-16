@@ -40,6 +40,12 @@ import {
   autoStats,
   chatSetAutoOff,
   previewAutoReply,
+  knowledgeList,
+  knowledgeCreate,
+  knowledgeUpdate,
+  knowledgeDelete,
+  autoMissList,
+  autoMissHandled,
   weeklyReport,
   messageStoreSent,
   CHAT_PAGE_MAX,
@@ -80,8 +86,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.24'
-export const BUILD = '32'
+export const VERSION = '1.0.25'
+export const BUILD = '33'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -652,8 +658,16 @@ async function buildSearchIndex() {
 const autoConfig = () => settingsGet().autoReply || {}
 
 app.get('/api/auto', (req, res) => {
-  res.json({ config: autoConfig(), rules: autoRules(), stats: autoStats() })
+  res.json({ config: autoConfig(), rules: autoRules(), stats: autoStats(), knowledge: knowledgeList(), misses: autoMissList() })
 })
+
+app.get('/api/knowledge', (req, res) => res.json({ items: knowledgeList() }))
+app.post('/api/knowledge', (req, res) => res.json({ item: knowledgeCreate(req.body || {}) }))
+app.patch('/api/knowledge/:id', (req, res) => res.json({ item: knowledgeUpdate(Number(req.params.id), req.body || {}) }))
+app.delete('/api/knowledge/:id', (req, res) => res.json(knowledgeDelete(Number(req.params.id))))
+
+app.get('/api/auto/misses', (req, res) => res.json({ items: autoMissList() }))
+app.post('/api/auto/misses/:id/handled', (req, res) => res.json(autoMissHandled(Number(req.params.id))))
 
 app.post('/api/auto/config', (req, res) => {
   const patch = req.body || {}
