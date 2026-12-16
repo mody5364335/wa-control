@@ -3090,12 +3090,18 @@ function connectEvents() {
 
 /* --------------------------------------------------------------- app lock */
 
-const lockUi = { pin: '', resolve: null, state: { enabled: false, hasPin: false, offered: true, idleMinutes: 5 }, hiddenAt: 0 }
+const lockUi = { pin: '', resolve: null, busy: false, state: { enabled: false, hasPin: false, offered: true, idleMinutes: 5, pinLength: 4 }, hiddenAt: 0 }
+
+/** How many boxes the screen draws: exactly the length of the PIN he actually saved. */
+function lockLength() {
+  const n = Number(lockUi.state?.pinLength)
+  return n >= 4 && n <= 6 ? n : 4
+}
 
 function renderLockDots() {
   const el = $('#lock-dots')
   if (!el) return
-  el.innerHTML = Array.from({ length: 6 }, (_, i) => `<i class="${i < lockUi.pin.length ? '' : 'dot-off'}"></i>`).join('')
+  el.innerHTML = Array.from({ length: lockLength() }, (_, i) => `<i class="${i < lockUi.pin.length ? '' : 'dot-off'}"></i>`).join('')
 }
 
 /** Covers the screen with an opaque sheet until the PIN comes back right. */
@@ -3114,10 +3120,15 @@ function showLock(sub) {
 
 async function submitLockPin() {
   const pin = lockUi.pin
-  if (pin.length < 4) {
-    $('#lock-error').textContent = 'الرقم من 4 لـ 6 أرقام.'
+  const want = lockLength()
+  // One check at a time: the pad used to fire a verify per tap, so a few taps in a row became a
+  // burst of 403s that read like a lockout in the log.
+  if (lockUi.busy) return
+  if (pin.length !== want) {
+    $('#lock-error').textContent = want === 4 ? 'الرقم 4 أرقام.' : `الرقم ${want} أرقام.`
     return
   }
+  lockUi.busy = true
   try {
     await api('/api/lock/verify', { method: 'POST', body: { pin } })
     $('#lock-screen').hidden = true
@@ -3130,6 +3141,8 @@ async function submitLockPin() {
     lockUi.pin = ''
     renderLockDots()
     $('#lock-error').textContent = err.message || 'الرقم غلط.'
+  } finally {
+    lockUi.busy = false
   }
 }
 
@@ -3188,7 +3201,7 @@ function lockSetupSheet() {
   openSheet(
     sheetShell({
       title: s.hasPin ? 'تغيير الرقم السري' : 'اختار رقم سري',
-      body: `<p class="summary">الرقم من 4 لـ 6 أرقام. بيتحفظ مشفّر على الجهاز، ومفيش نسخة على السيرفر، فلو نسيته مفيش طريقة نرجّعه.</p>
+      body: `<p class="summary">الرقم من 4 لـ 6 أرقام، وشاشة القفل بتظهر بعدد أرقامه بالظبط. بيتحفظ مشفّر على الجهاز، ومفيش نسخة على السيرفر، فلو نسيته مفيش طريقة نرجّعه.</p>
         ${s.hasPin ? '<label>الرقم الحالي<input id="lock-cur" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>' : ''}
         <label style="margin-top:10px">الرقم الجديد<input id="lock-new" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>
         <label style="margin-top:10px">تأكيد الرقم<input id="lock-new2" class="field" type="password" inputmode="numeric" maxlength="6" autocomplete="off" /></label>
@@ -3362,9 +3375,11 @@ if (lockPadEl) {
     const k = b.dataset.lockKey
     if (k === 'back') lockUi.pin = lockUi.pin.slice(0, -1)
     else if (k === 'ok') return submitLockPin()
-    else if (lockUi.pin.length < 6) lockUi.pin += k
+    else if (lockUi.pin.length < lockLength()) lockUi.pin += k
     renderLockDots()
     $('#lock-error').textContent = ''
+    // Typing the last digit opens it, the way a phone lock works. The دخول button still works too.
+    if (k !== 'back' && k !== 'ok' && lockUi.pin.length === lockLength()) return submitLockPin()
   })
 }
 
