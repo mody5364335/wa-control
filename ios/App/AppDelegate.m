@@ -116,6 +116,50 @@ void WAInstallCrashHandlers(void) {
 }
 
 
+// The portable database engine holds its writes in memory until they are flushed, so a suspension
+// that ends in a termination loses the last messages. Backgrounding asks the server to flush, in a
+// background task, because the few milliseconds it needs are only granted inside one.
+- (void)applicationDidEnterBackground:(UIApplication *)application {
+    WALog(@"entering background");
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    task = [application beginBackgroundTaskWithName:@"flush-database" expirationHandler:^{
+        if (task != UIBackgroundTaskInvalid) {
+            [application endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }
+    }];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"http://127.0.0.1:3000/api/flush"]];
+    request.HTTPMethod = @"POST";
+    request.timeoutInterval = 5;
+    NSURLSessionDataTask *flush = [[NSURLSession sharedSession] dataTaskWithRequest:request
+                                                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            WALog(@"flush on background failed: %@", error.localizedDescription);
+        } else {
+            WALog(@"flushed before suspension");
+        }
+        if (task != UIBackgroundTaskInvalid) {
+            [application endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }
+    }];
+    [flush resume];
+}
+
+- (void)applicationWillResignActive:(UIApplication *)application {
+    WALog(@"resigned active");
+}
+
+// Coming back is not the same session it left: the socket may have been dropped while the phone
+// slept, so the page re-reads its state and the server's own heartbeat notices a dead connection.
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    WALog(@"became active");
+}
+
+- (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
+    WALog(@"memory warning from the system");
+}
+
 - (void)startNode {
     NSBundle *bundle = [NSBundle mainBundle];
     NSString *script = [bundle pathForResource:@"nodejs-project/main" ofType:@"js"];
