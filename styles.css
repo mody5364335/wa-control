@@ -657,6 +657,9 @@ details.adv > #readiness { padding-bottom: 14px; }
   height: min(58vh, 520px); overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: 10px 2px;
 }
+/* A short conversation sits at the bottom, next to the composer, the way every chat app does it.
+   margin-top:auto on the first row does that without breaking scrolling when the thread is long. */
+.thread > :first-child { margin-top: auto; }
 .thread-more { text-align: center; padding-bottom: 4px; }
 
 /* The day a block belongs to stays on screen while its messages scroll, so a block can never be
@@ -704,6 +707,9 @@ details.adv > #readiness { padding-bottom: 14px; }
 /* On a phone the tab bar is fixed over the bottom of the page, so the composer stops above it. */
 @media (max-width: 899px) {
   .composer-wrap { bottom: calc(56px + var(--safe-b)); }
+  /* On a phone the thread is the screen: the messages fill it and the composer sits just above the
+     tab bar, instead of a short card with a large empty area under it. */
+  .thread { height: calc(100vh - 270px); max-height: none; }
 }
 /* The composer floats over the bottom of the thread, so the list keeps room for it: at full scroll
    the newest message has to clear the composer instead of running under it. */
