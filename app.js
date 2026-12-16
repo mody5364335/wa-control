@@ -2573,6 +2573,7 @@ document.addEventListener('click', async (event) => {
     if (act === 'search-more') {
       return loadSearch({ append: true })
     }
+    if (act === 'slash-pick') return pickSavedReply(id)
     if (act === 'reply-to') {
       const target = (state.threadMessages || []).find((m) => m.waId === el.dataset.wa)
       if (!target) return
@@ -2872,8 +2873,31 @@ $('#reply-text').addEventListener('input', (event) => {
   area.style.height = 'auto'
   area.style.height = `${Math.min(area.scrollHeight, 120)}px`
   renderReplyState()
+  updateSlashMenu()
 })
 $('#reply-text').addEventListener('keydown', (event) => {
+  // While the / list is open it owns the arrow keys and Enter, so a pick never sends by accident.
+  if (slash.open) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      const n = slash.items.length
+      if (n) slash.index = (slash.index + step + n) % n
+      renderSlashMenu()
+      return
+    }
+    if (event.key === 'Enter' && slash.items.length) {
+      event.preventDefault()
+      pickSavedReply(slash.items[slash.index].id)
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      slash.open = false
+      renderSlashMenu()
+      return
+    }
+  }
   if (event.key === 'Enter' && !event.shiftKey && !state.isMobile) {
     event.preventDefault()
     sendReply()
@@ -3202,6 +3226,81 @@ async function boot() {
 }
 
 boot()
+
+/* ------------------------------------------------------- saved replies (/) */
+
+const slash = { open: false, items: [], index: 0, start: 0 }
+
+/** The "/word" being typed just before the caret, if there is one. */
+function slashToken(area) {
+  const upto = area.value.slice(0, area.selectionStart)
+  const m = /(?:^|\s)\/([^\s/]*)$/.exec(upto)
+  if (!m) return null
+  return { query: m[1], start: area.selectionStart - m[0].length + (m[0].startsWith('/') ? 0 : 1) }
+}
+
+/** A saved message with the contact's own values filled in, and any leftover placeholder left visible. */
+function fillSavedReply(body) {
+  const name = state.threadName || ''
+  const phone = state.threadPhone || ''
+  return String(body || '')
+    .replace(/\{name\}/gi, name)
+    .replace(/\{phone\}/gi, phone)
+}
+
+function renderSlashMenu() {
+  const menu = $('#slash-menu')
+  if (!menu) return
+  menu.hidden = !slash.open
+  if (!slash.open) return
+  if (!slash.items.length) {
+    menu.innerHTML = '<div class="slash-empty">مفيش رد محفوظ بالاسم ده.</div>'
+    return
+  }
+  menu.innerHTML = slash.items
+    .map(
+      (t, i) => `<button class="slash-item${i === slash.index ? ' is-active' : ''}" data-act="slash-pick" data-id="${t.id}">
+        <span class="slash-name">${esc(t.name)}</span>
+        <span class="slash-body">${esc(String(t.body || '').slice(0, 70))}</span>
+      </button>`,
+    )
+    .join('')
+}
+
+function updateSlashMenu() {
+  const area = $('#reply-text')
+  if (!area) return
+  const token = slashToken(area)
+  if (!token) {
+    slash.open = false
+    renderSlashMenu()
+    return
+  }
+  const q = token.query.trim().toLowerCase()
+  const all = state.templates || []
+  slash.items = (q ? all.filter((t) => `${t.name} ${t.body}`.toLowerCase().includes(q)) : all).slice(0, 6)
+  slash.index = 0
+  slash.start = token.start
+  slash.open = true
+  renderSlashMenu()
+}
+
+/** Puts the saved message into the draft in place of the /word. It is a draft: nothing is sent. */
+function pickSavedReply(id) {
+  const area = $('#reply-text')
+  const tpl = (state.templates || []).find((t) => t.id === Number(id))
+  if (!area || !tpl) return
+  const before = area.value.slice(0, slash.start)
+  const after = area.value.slice(area.selectionStart)
+  const text = fillSavedReply(tpl.body)
+  area.value = `${before}${text}${after}`
+  const caret = before.length + text.length
+  area.focus()
+  area.setSelectionRange(caret, caret)
+  slash.open = false
+  renderSlashMenu()
+  area.dispatchEvent(new Event('input'))
+}
 
 /* The pad and the background timer live outside the click dispatcher. */
 const lockPadEl = $('#lock-pad')
