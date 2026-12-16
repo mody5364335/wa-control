@@ -191,6 +191,28 @@ CREATE TABLE IF NOT EXISTS auto_log (
 );
 CREATE INDEX IF NOT EXISTS auto_log_phone_idx ON auto_log(phone, at DESC);
 
+-- The bot's facts, written by him. The bot answers with the stored text word for word and never
+-- makes one up: anything it has no fact for becomes a question waiting for him.
+CREATE TABLE IF NOT EXISTS knowledge (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  keywords TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  hits INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- One row per incoming message the bot could not answer, so the gap is visible instead of silent.
+CREATE TABLE IF NOT EXISTS auto_misses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  body TEXT NOT NULL,
+  at TEXT NOT NULL,
+  handled INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS auto_misses_open_idx ON auto_misses(handled, at DESC);
+
 -- Per conversation: what the list needs that the messages themselves do not say.
 CREATE TABLE IF NOT EXISTS chat_state (
   chat_phone TEXT PRIMARY KEY,
@@ -1800,12 +1822,21 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
     return { action: 'reply', kind: 'closed', reply, ruleId: null }
   }
 
+  const fact = knowledgeMatch(text)
+  if (fact) {
+    knowledgeHit(fact.id)
+    autoHandledMark(messageId, phone, 'knowledge')
+    return { action: 'reply', kind: 'knowledge', reply: fact.answer, ruleId: null, knowledgeId: fact.id }
+  }
+
   const hit = matchingRule(text)
   if (hit) {
     autoHandledMark(messageId, phone, 'rule')
     return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
   }
 
+  // Nothing to answer with. The question is kept so he can see what the bot could not cover.
+  autoMissAdd({ phone, body })
   autoHandledMark(messageId, phone, 'none')
   return { action: 'none' }
 }
@@ -1828,9 +1859,114 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
     const reply = String(config.closedReply || '').trim()
     return reply ? { action: 'reply', kind: 'closed', reply } : { action: 'closed', note: 'بره المواعيد ومفيش رد للمواعيد.' }
   }
+  const fact = knowledgeMatch(text)
+  if (fact) return { action: 'reply', kind: 'knowledge', reply: fact.answer, knowledgeId: fact.id, note: 'الرد من المعلومات المحفوظة.' }
   const hit = matchingRule(text)
   if (hit) return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
-  return { action: 'none', note: 'مفيش كلمة متطابقة.' }
+  return { action: 'none', note: 'مفيش معلومة ولا كلمة متطابقة، فالسؤال هيتحول لك.' }
+}
+
+/* --------------------------------------------------------- knowledge base */
+
+export function knowledgeList() {
+  if (!isOpen()) return []
+  return db.prepare('SELECT * FROM knowledge ORDER BY hits DESC, id DESC').all()
+}
+
+function knowledgeGet(id) {
+  return db.prepare('SELECT * FROM knowledge WHERE id = ?').get(id)
+}
+
+export function knowledgeCreate({ keywords = '', answer = '' } = {}) {
+  const words = String(keywords)
+    .split(/[,\u060C\n]/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+  const text = String(answer || '').trim()
+  if (!words.length) throw Object.assign(new Error('اكتب السؤال اللي بيتسأل.'), { statusCode: 400 })
+  if (!text) throw Object.assign(new Error('اكتب الرد.'), { statusCode: 400 })
+  const ts = now()
+  const info = db
+    .prepare('INSERT INTO knowledge (keywords, answer, enabled, hits, created_at, updated_at) VALUES (?, ?, 1, 0, ?, ?)')
+    .run(words.join(', '), text, ts, ts)
+  return knowledgeGet(Number(info.lastInsertRowid))
+}
+
+export function knowledgeUpdate(id, patch = {}) {
+  const row = knowledgeGet(id)
+  if (!row) throw Object.assign(new Error('المعلومة مش موجودة.'), { statusCode: 404 })
+  const keywords = patch.keywords === undefined ? row.keywords : String(patch.keywords).split(/[,\u060C\n]/).map((w) => w.trim()).filter(Boolean).join(', ')
+  const answer = patch.answer === undefined ? row.answer : String(patch.answer).trim()
+  const enabled = patch.enabled === undefined ? row.enabled : patch.enabled ? 1 : 0
+  db.prepare('UPDATE knowledge SET keywords = ?, answer = ?, enabled = ?, updated_at = ? WHERE id = ?').run(keywords, answer, enabled, now(), id)
+  return knowledgeGet(id)
+}
+
+export function knowledgeDelete(id) {
+  const info = db.prepare('DELETE FROM knowledge WHERE id = ?').run(id)
+  return { deleted: info.changes }
+}
+
+/**
+ * The fact that answers this message: the one with the most keyword phrases present. A message
+ * that hits nothing gets no answer from here at all, which is the point.
+ */
+export function knowledgeMatch(text) {
+  const tokens = normalise(text).split(' ').filter(Boolean).map((token) => wordForms(token))
+  // A phrase like "بتفتحوا امتى" counts only when every one of its words is in the message, so
+  // the answer is for the question that was actually asked.
+  const phraseHit = (phrase) => {
+    const words = normalise(phrase).split(' ').filter(Boolean)
+    if (!words.length) return false
+    return words.every((word) => {
+      const forms = wordForms(word)
+      return tokens.some((tokenForms) => tokenForms.some((t) => forms.some((form) => t === form || t.startsWith(form))))
+    })
+  }
+  let best = null
+  let bestScore = 0
+  for (const item of knowledgeList()) {
+    if (!item.enabled) continue
+    let score = 0
+    for (const phrase of String(item.keywords).split(',')) if (phraseHit(phrase.trim())) score += 1
+    if (score > bestScore) {
+      best = item
+      bestScore = score
+    }
+  }
+  return best
+}
+
+function knowledgeHit(id) {
+  db.prepare('UPDATE knowledge SET hits = hits + 1 WHERE id = ?').run(id)
+}
+
+/* ------------------------------------------------------------ auto misses */
+
+/** A message the bot had no fact for. The same question from the same number is not listed twice. */
+export function autoMissAdd({ phone = '', body = '' } = {}) {
+  const text = String(body || '').trim().slice(0, 300)
+  if (!phone || !text) return null
+  const seen = db.prepare('SELECT id FROM auto_misses WHERE phone = ? AND body = ? AND handled = 0').get(phone, text)
+  if (seen) return seen
+  const info = db.prepare('INSERT INTO auto_misses (phone, body, at, handled) VALUES (?, ?, ?, 0)').run(phone, text, now())
+  return { id: Number(info.lastInsertRowid) }
+}
+
+export function autoMissList({ limit = 40 } = {}) {
+  if (!isOpen()) return []
+  return db
+    .prepare(
+      `SELECT m.id, m.phone, m.body, m.at, IFNULL(c.name, '') AS name
+         FROM auto_misses m LEFT JOIN contacts c ON c.phone = m.phone
+        WHERE m.handled = 0 ORDER BY m.at DESC LIMIT ?`,
+    )
+    .all(Math.min(Number(limit) || 40, 200))
+}
+
+export function autoMissHandled(id) {
+  const info = db.prepare('UPDATE auto_misses SET handled = 1 WHERE id = ?').run(id)
+  return { handled: info.changes }
 }
 
 /* ----------------------------------------------------------- weekly report */
@@ -1889,4 +2025,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-}
+                  }
