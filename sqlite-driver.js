@@ -58,11 +58,12 @@ class SqlJsDatabase {
 
   #flush() {
     clearTimeout(this.pending)
-    this.pending = setTimeout(() => this.flush(), 150)
-    this.pending.unref?.()
+    // Not unref'd on purpose: a pending write has to keep the process alive until it lands, and a
+    // shorter window means less is lost if the phone suspends or the app is killed.
+    this.pending = setTimeout(() => this.flush(), 60)
   }
 
-  /** Writes the in-memory database to disk. Safe to call any time. */
+  /** Writes the in-memory database to disk, and makes sure the bytes are actually there. */
   flush() {
     if (!this.db) return
     clearTimeout(this.pending)
@@ -70,8 +71,26 @@ class SqlJsDatabase {
     const data = Buffer.from(this.db.export())
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
-    fs.writeFileSync(tmp, data)
+    // Write, then fsync, then rename: a rename over the real file with the data still in the page
+    // cache is exactly how a database comes back empty after the phone is suspended.
+    const fd = fs.openSync(tmp, 'w')
+    try {
+      fs.writeSync(fd, data)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
     fs.renameSync(tmp, this.file)
+    try {
+      const dir = fs.openSync(path.dirname(this.file), 'r')
+      try {
+        fs.fsyncSync(dir)
+      } finally {
+        fs.closeSync(dir)
+      }
+    } catch {
+      /* directory fsync is not available everywhere; the file itself is already durable */
+    }
   }
 
   exec(sql) {
