@@ -184,8 +184,10 @@ function openSheet(html) {
     sheet.setAttribute('aria-labelledby', heading.id)
   }
   panel.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', closeSheet))
+  // Cancel comes before confirm: the focus must not land on the button that deletes something.
   const target =
     panel.querySelector('input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])') ||
+    panel.querySelector('.sheet-foot .btn[data-close]') ||
     panel.querySelector('.sheet-foot .btn:not([data-close])') ||
     panel.querySelector('[data-close]')
   if (target) setTimeout(() => { try { target.focus({ preventScroll: true }) } catch { target.focus() } }, 50)
@@ -227,7 +229,7 @@ function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false
   openSheet(
     sheetShell({
       title,
-      body: `<p class="hint">${text}</p>`,
+      body: `<p class="hint">${esc(text)}</p>`,
       foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="confirm-yes">${esc(confirmLabel)}</button>`,
     }),
   )
@@ -256,8 +258,8 @@ function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false
 function loadFailed(selector, message, retry) {
   const el = $(selector)
   if (!el) return
-  el.innerHTML = `<div class="empty"><div class="empty-title">مش عارف أحمل</div><div class="empty-hint">${esc(message)}</div><button class="btn btn-ghost" type="button" id="retry-load">جرّب تاني</button></div>`
-  const btn = el.querySelector('#retry-load')
+  el.innerHTML = `<div class="empty"><div class="empty-title">مش عارف أحمل</div><div class="empty-hint">${esc(message)}</div><button class="btn btn-ghost" type="button" data-act="retry-load">جرّب تاني</button></div>`
+  const btn = el.querySelector('[data-act="retry-load"]')
   if (btn)
     btn.addEventListener('click', () => {
       el.innerHTML = '<div class="empty">بيحمّل…</div>'
@@ -482,6 +484,8 @@ async function openAccount(id) {
     // across a switch: a delete on the new account would have hit the old account's ids.
     state.selContacts.clear()
     state.editingTemplate = null
+    // A half-written reply in one account's boxes must not be saved to the next account.
+    autoDrafts.clear()
     // Everything that belongs to the account has to be re-read on a switch: the saved replies and
     // groups of the previous number used to stay on screen and in the "/" picker.
     state.templates = []
@@ -922,7 +926,7 @@ function renderAutoView() {
             (row) => `<div class="item">
               <div class="item-body">
                 <div class="item-title">${esc(row.name || `+${row.phone}`)} <span class="pill pill-off">ممنوع</span></div>
-                <div class="item-sub" style="direction:ltr;text-align:start">+${esc(row.phone)}</div>
+                <div class="item-sub" dir="ltr" style="text-align:start">+${esc(row.phone)}</div>
                 <div class="item-sub">${esc(row.reason || '')} · ${esc(fmtDate(row.at))}</div>
               </div>
             </div>`,
@@ -3235,6 +3239,7 @@ $('#reply-text').addEventListener('keydown', (event) => {
       const step = event.key === 'ArrowDown' ? 1 : -1
       const n = slash.items.length
       if (n) slash.index = (slash.index + step + n) % n
+    renderSlashMenu()
     const active = $('#slash-menu .slash-item.is-active')
     if (active && typeof active.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' })
       renderSlashMenu()
@@ -3628,6 +3633,20 @@ function slashToken(area) {
 }
 
 /** A saved message with the contact's own values filled in, and any leftover placeholder left visible. */
+/** Arabic matching for the picker: alef and hamza forms, teh marbuta, and the diacritics people
+ *  type differently all have to match, or a saved reply is "not found" for a spelling that is the
+ *  same word. */
+function normaliseArabic(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 function fillSavedReply(body) {
   const name = state.threadName || ''
   const phone = state.threadPhone || ''
@@ -3664,10 +3683,14 @@ function updateSlashMenu() {
     renderSlashMenu()
     return
   }
-  const q = token.query.trim().toLowerCase()
+  const q = normaliseArabic(token.query.trim())
   const all = state.templates || []
-  slash.items = (q ? all.filter((t) => `${t.name} ${t.body}`.toLowerCase().includes(q)) : all).slice(0, 6)
-  slash.index = 0
+  slash.items = (q ? all.filter((t) => normaliseArabic(`${t.name} ${t.body}`).includes(q)) : all).slice(0, 6)
+  // Keep the highlighted row when it is still in the list, so typing one more letter does not jump
+  // the selection back to the top.
+  const keep = slash.open ? slash.items[Math.min(slash.index, slash.items.length - 1)] : null
+  const keptIndex = keep ? slash.items.indexOf(keep) : -1
+  slash.index = keptIndex >= 0 ? keptIndex : 0
   slash.start = token.start
   slash.open = true
   renderSlashMenu()
