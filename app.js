@@ -791,6 +791,8 @@ function renderAutoView() {
   $('#auto-from').value = config.openFrom || '09:00'
   $('#auto-to').value = config.openTo || '23:00'
   $('#auto-closed').value = config.closedReply || ''
+  const forb = $('#auto-forbidden')
+  if (forb) forb.value = (config.forbidden || []).join('\n')
   $('#auto-count').textContent = rules.length ? count(rules.length, 'كلمة', 'كلمتين', 'كلمات') : 'مفيش كلمات'
   // Say the state in one sentence that cannot be read two ways: rules saved but not switched on
   // means nothing is being sent, and the screen has to say exactly that.
@@ -2041,12 +2043,19 @@ async function syncContacts() {
 function renderMore() {
   const active = (state.accounts || []).find((a) => a.id === state.active)
   $('#more-sub').innerHTML = active?.number ? `<bdi dir="ltr">+${esc(active.number)}</bdi>` : '—'
+  // Every screen that is not one of the four tabs has to be reachable from here, or it does not
+  // exist on a phone: the auto-reply screen (and with it the knowledge base and the queue of
+  // questions waiting for him) was missing from this list.
   const rows = [
+    ['auto', 'الرد التلقائي', 'معلومات البوت والأسئلة المحتاجة ردك'],
+    ['report', 'التقرير الأسبوعي', 'آخر ٧ أيام'],
     ['account', 'الحساب', active?.label || 'مفيش حساب'],
     ['campaigns', 'الحملات', `${num(state.campaigns?.length || 0)} حملة`],
     ['templates', 'القوالب', `${num(state.templates.length)} قالب`],
     ['groups', 'المجموعات', `${num(state.groups.length)} مجموعة`],
+    ['search', 'البحث', 'في كل الرسائل'],
     ['log', 'السجل', 'كل عملية إرسال'],
+    ['settings', 'الإعدادات', 'الإرسال والقفل والنسخ'],
   ]
   $('#more-list').innerHTML = rows
     .map(
@@ -2572,6 +2581,13 @@ document.addEventListener('click', async (event) => {
         toast(err.message, 'err')
       }
       return
+    }
+    if (act === 'auto-save-forbidden') {
+      const forbidden = ($('#auto-forbidden')?.value || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+      return autoConfig({ forbidden })
     }
     if (act === 'auto-save') {
       return autoConfig({
