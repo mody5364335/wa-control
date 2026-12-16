@@ -213,6 +213,22 @@
         </div>
 
         <div class="card">
+          <div class="card-head"><h2>معلومات البوت</h2><span class="hint" id="know-count">—</span></div>
+          <p class="hint">البوت بيرد من المعلومات دي بالحرف، مبيألفش من دماغه. لو حد سأل عن حاجة مش مكتوبة هنا، مبيردش، والسؤال بيتحول لك تحت.</p>
+          <div id="know-list" class="list"></div>
+          <div class="auto-add">
+            <input id="know-keywords" class="field" placeholder="السؤال، مثال: المواعيد، بتفتحوا امتى" />
+            <textarea id="know-answer" class="field" rows="2" placeholder="الرد اللي يتبعت بالحرف"></textarea>
+            <button class="btn btn-primary btn-sm" data-act="know-add">إضافة</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>أسئلة محتاجة ردك</h2><span class="hint" id="miss-count">—</span></div>
+          <div id="miss-list" class="list"></div>
+        </div>
+
+        <div class="card">
           <div class="card-head"><h2>بره المواعيد</h2></div>
           <label class="check"><input type="checkbox" id="auto-use-hours" /> ابعت رد مختلف بره مواعيد العمل</label>
           <div class="filters" style="margin-top:8px">
