@@ -1,6 +1,8 @@
 import { DatabaseSync, engine as dbEngine } from './sqlite-driver.js'
 import fs from 'node:fs'
 import path from 'node:path'
+import http from 'node:http'
+import https from 'node:https'
 
 // In a packaged executable the data folder sits next to the program, so it survives restarts
 // and moves with it; running from source keeps ./data as before.
@@ -1000,9 +1002,36 @@ export function settingsGet() {
   return merged
 }
 
+// Only the settings this app defines can be written. The route is loopback and unauthenticated, so
+// without this any key could be invented or overwritten through it.
+const SETTINGS_KEYS = new Set(Object.keys(DEFAULT_SETTINGS))
+
+/** A worker address has to be an http(s) URL, or the server would post its key somewhere else. */
+function cleanWorker(worker) {
+  if (!worker || typeof worker !== 'object') return worker
+  const out = { ...worker }
+  const url = String(out.url || '').trim()
+  if (url && !/^https?:\/\//i.test(url)) {
+    console.log(`[settings] refused a worker url that is not http(s): ${url.slice(0, 40)}`)
+    out.url = ''
+  } else {
+    out.url = url
+  }
+  if (out.clientId !== null && out.clientId !== undefined) out.clientId = String(out.clientId).trim()
+  return out
+}
+
 export function settingsSave(patch = {}) {
   const stmt = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-  for (const [key, value] of Object.entries(patch)) stmt.run(key, JSON.stringify(value))
+  for (const [key, value] of Object.entries(patch)) {
+    if (!SETTINGS_KEYS.has(key)) {
+      console.log(`[settings] refused an unknown settings key: ${String(key).slice(0, 40)}`)
+      continue
+    }
+    let clean = value
+    if (key === 'autoReply' && value && typeof value === 'object') clean = { ...value, worker: cleanWorker(value.worker) }
+    stmt.run(key, JSON.stringify(clean))
+  }
   return settingsGet()
 }
 
@@ -1389,6 +1418,10 @@ export function messageFromBaileys(msg = {}) {
   // A message with no content of its own is a stub: the envelope without the body, or a protocol
   // notice. Only drop it when there is nothing to show - an edit or a revoke carries real text.
   const stub = !msg.message || !Object.keys(msg.message).length
+  // Nothing to store, so nothing is stored: without this return an empty envelope was written under
+  // the real wa_id as kind 'other' body '[other]', and because wa_id is unique the real message was
+  // then dropped on retry and the stub stayed in the thread for good.
+  if (stub) return null
   // Every field a message key can carry an address in. Baileys 6.7.x gives senderPn (and, for
   // group traffic, participantPn / participantAlt); remoteJidAlt only exists from 6.8, so reading
   // it alone would miss the phone address on the version this app ships.
@@ -1462,7 +1495,9 @@ export function messagesStore(rows = [], { countUnread = true } = {}) {
         // A message counts as unread only when it is newer than the last time this conversation was
         // opened. That is the read cursor, and it makes history sync, replayed batches and a
         // reconnect that re-sends old messages all harmless without a per-source rule.
-        if (row.direction === 'in') {
+        // countUnread is what separates a live message from history: a fresh link replays the whole
+        // history and every one of those used to land in the badge.
+        if (countUnread && row.direction === 'in') {
           const readAt = readCursor.get(row.phone)?.last_read_at || null
           if (!readAt || String(row.sentAt || '') > String(readAt)) unread.run(row.phone)
         }
@@ -2200,6 +2235,56 @@ function planAnswer(text, breaksRule) {
  * `ok:false` carries a `reason` the screen can turn into a sentence, so a rejected key reads as a
  * rejected key and not as "the bot did not answer".
  */
+/**
+ * One POST of JSON, over node's own http/https.
+ * Not fetch: the iOS runtime has no WebAssembly, so the shell disables fetch, Request and Response
+ * before anything is imported (undici needs WebAssembly just to load). A worker call built on fetch
+ * threw there and was reported as a network failure, which was our fault and looked like the bot's.
+ */
+function postJson(urlString, headers, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let target
+    try {
+      target = new URL(urlString)
+    } catch (err) {
+      reject(new Error(`bad url: ${urlString}`))
+      return
+    }
+    const lib = target.protocol === 'https:' ? https : target.protocol === 'http:' ? http : null
+    if (!lib) {
+      reject(new Error(`unsupported protocol: ${target.protocol}`))
+      return
+    }
+    const body = Buffer.from(JSON.stringify(payload), 'utf8')
+    const req = lib.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        path: `${target.pathname}${target.search}`,
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', 'Content-Length': body.length },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = []
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('end', () => resolve({ status: res.statusCode || 0, text: Buffer.concat(chunks).toString('utf8') }))
+        res.on('error', reject)
+      },
+    )
+    // A request that hangs is the case the timeout is for: destroy it, and mark why, so the screen
+    // can say "did not answer in time" instead of "no connection".
+    req.on('timeout', () => {
+      const err = new Error(`timed out after ${timeoutMs}ms`)
+      err.code = 'ETIMEDOUT'
+      req.destroy(err)
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
 async function callWorker(question, config, { requireEnabled = true } = {}) {
   const w = config?.worker || {}
   const url = String(w.url || '').trim()
@@ -2208,19 +2293,12 @@ async function callWorker(question, config, { requireEnabled = true } = {}) {
   if (requireEnabled && !w.enabled) return { ok: false, reason: 'off', status: null, raw: '' }
   const endpoint = `${url.replace(/\/+$/, '')}/api/answer`
   const timeout = Math.min(Math.max(Number(w.timeoutMs) || 4000, 1000), 15000)
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': key },
-      // Whatever the worker calls a client: an id string, a uuid, a number. Sent untouched.
-      body: JSON.stringify({ clientId: w.clientId ?? null, question: String(question).slice(0, 1000), lang: 'ar' }),
-      signal: controller.signal,
-    })
-    const text = await res.text().catch(() => '')
+    // Whatever the worker calls a client: an id string, a uuid, a number. Sent untouched.
+    const res = await postJson(endpoint, { 'x-api-key': key }, { clientId: w.clientId ?? null, question: String(question).slice(0, 1000), lang: 'ar' }, timeout)
+    const text = res.text
     const raw = String(text || '').slice(0, 800)
-    if (!res.ok) {
+    if (!(res.status >= 200 && res.status < 300)) {
       console.log(`[auto] worker answered ${res.status}`)
       return { ok: false, reason: 'http', status: res.status, raw, timeoutMs: timeout, endpoint }
     }
@@ -2234,11 +2312,9 @@ async function callWorker(question, config, { requireEnabled = true } = {}) {
     if (!data?.matched || !answer) return { ok: false, reason: 'no-match', status: res.status, raw, timeoutMs: timeout, endpoint }
     return { ok: true, status: res.status, raw, timeoutMs: timeout, endpoint, hit: { answer, score: Number(data.score) || null, entryId: data.entryId ?? null } }
   } catch (err) {
-    const timedOut = err?.name === 'AbortError'
+    const timedOut = err?.code === 'ETIMEDOUT' || err?.name === 'AbortError'
     console.log(`[auto] worker call failed: ${timedOut ? 'timed out' : err?.message || err}`)
     return { ok: false, reason: timedOut ? 'timeout' : 'network', status: null, raw: timedOut ? '' : String(err?.message || err).slice(0, 300), timeoutMs: timeout, endpoint }
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -2568,4 +2644,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-    }
+}
