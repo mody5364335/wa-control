@@ -591,28 +591,32 @@
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-head"><h2>إعدادات الإرسال</h2><span class="hint">خاصة بالحساب ده</span></div>
-          <label>حد الإرسال اليومي<input id="set-max-day" class="field" type="number" min="50" max="5000" step="50" inputmode="numeric" /></label>
-          <p class="hint">سقف بيحمي الرقم: الحملة بتوقف لما توصله وتكمل بكرة. تقدر تغيّره أو ترفعه.</p>
-          <label class="check" style="margin-top:12px"><input type="checkbox" id="set-sync" /> سحب جهات واتساب تلقائي عند فتح الحساب</label>
-          <div class="row"><button class="btn btn-primary btn-sm" data-act="save-settings">حفظ</button><span class="hint" id="settings-status"></span></div>
-        </div>
-
-
-        <div class="card">
-          <div class="card-head"><h2>قفل التطبيق</h2><span class="pill" id="lock-pill">مقفول</span></div>
-          <p class="hint">بيسأل عن رقم سري لما التطبيق يفتح، ولما يرجع من الخلفية بعد المدة اللي تحت. الرقم بيتحفظ مشفّر على الجهاز، ومفيش حد يقدر يرجّعه لو نسيته.</p>
-          <div class="row">
-            <button class="btn btn-quiet btn-sm" data-act="lock-setup" id="lock-setup-btn">اختار رقم سري</button>
-            <button class="btn btn-ghost btn-sm" data-act="lock-off" id="lock-off-btn">إيقاف القفل</button>
-            <span class="hint" id="lock-status"></span>
-          </div>
-          <label style="margin-top:12px">يقفل بعد كام دقيقة في الخلفية<input id="set-lock-idle" class="field" type="number" min="0" max="60" step="1" inputmode="numeric" /></label>
-          <p class="hint">صفر يعني يقفل أول ما تسيب التطبيق.</p>
-          <div class="row"><button class="btn btn-ghost btn-sm" data-act="lock-idle-save">حفظ المدة</button></div>
-        </div>
         <div class="card credit-card" id="about-card"></div>
+      </section>
+
+      <section class="view" data-view="settings">
+        <header class="view-head"><div><h1>الإعدادات</h1><p>الإرسال والقفل.</p></div></header>
+          <div class="card">
+            <div class="card-head"><h2>إعدادات الإرسال</h2><span class="hint">خاصة بالحساب ده</span></div>
+            <label>حد الإرسال اليومي<input id="set-max-day" class="field" type="number" min="50" max="5000" step="50" inputmode="numeric" /></label>
+            <p class="hint">سقف بيحمي الرقم: الحملة بتوقف لما توصله وتكمل بكرة. تقدر تغيّره أو ترفعه.</p>
+            <label class="check" style="margin-top:12px"><input type="checkbox" id="set-sync" /> سحب جهات واتساب تلقائي عند فتح الحساب</label>
+            <div class="row"><button class="btn btn-primary btn-sm" data-act="save-settings">حفظ</button><span class="hint" id="settings-status"></span></div>
+          </div>
+
+
+          <div class="card">
+            <div class="card-head"><h2>قفل التطبيق</h2><span class="pill" id="lock-pill">مقفول</span></div>
+            <p class="hint">بيسأل عن رقم سري لما التطبيق يفتح، ولما يرجع من الخلفية بعد المدة اللي تحت. الرقم بيتحفظ مشفّر على الجهاز، ومفيش حد يقدر يرجّعه لو نسيته.</p>
+            <div class="row">
+              <button class="btn btn-quiet btn-sm" data-act="lock-setup" id="lock-setup-btn">اختار رقم سري</button>
+              <button class="btn btn-ghost btn-sm" data-act="lock-off" id="lock-off-btn">إيقاف القفل</button>
+              <span class="hint" id="lock-status"></span>
+            </div>
+            <label style="margin-top:12px">يقفل بعد كام دقيقة في الخلفية<input id="set-lock-idle" class="field" type="number" min="0" max="60" step="1" inputmode="numeric" /></label>
+            <p class="hint">صفر يعني يقفل أول ما تسيب التطبيق.</p>
+            <div class="row"><button class="btn btn-ghost btn-sm" data-act="lock-idle-save">حفظ المدة</button></div>
+          </div>
       </section>
 
       <!-- --------------------------------------------------------------- more (mobile) -->
