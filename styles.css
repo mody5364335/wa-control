@@ -188,7 +188,7 @@ label > .field { margin-top: 6px; }
 /* A control that is running its action dims and stops taking taps, so a slow save on the phone
    cannot be fired twice and every tap shows that something is happening. */
 .is-busy { opacity: .55; pointer-events: none; }
-.btn-sm { padding: 7px 12px; font-size: 13px; min-height: 36px; }
+.btn-sm { padding: 8px 12px; font-size: 13px; min-height: 40px; }
 .btn-block { width: 100%; }
 .btn-primary { background: var(--accent); color: #fff; }
 .btn-primary:active:not(:disabled) { background: var(--accent-hover); }
@@ -252,20 +252,24 @@ label > .field { margin-top: 6px; }
 .list > .item:active { background: #fbfbfc; }
 .item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .item-title { font-size: 14.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item-sub { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; text-align: right; unicode-bidi: isolate; }
+/* plaintext, not ltr: an Arabic preview has to read right to left and a Latin one left to right,
+   without the whole line being forced into either direction. */
+.item-sub { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: right; unicode-bidi: plaintext; }
 .item-sub.ar { direction: rtl; }
+.item-sub.ltr { direction: ltr; text-align: right; }
 .item-end { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .item-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .item-actions button {
   border: 0; background: none; color: var(--muted); font-size: 12.5px;
-  /* A thumb, not a mouse pointer: 34px tall with room around it, or the row actions get missed. */
-  min-height: 34px; padding: 8px 10px; border-radius: 8px; cursor: pointer;
+  /* A thumb, not a mouse pointer: 40px tall with room around it, or the row actions get missed. */
+  min-height: 40px; padding: 9px 12px; border-radius: 8px; cursor: pointer;
 }
 .item-actions button:active { background: #f3f4f6; color: var(--text); }
 .item-actions .danger { color: var(--danger); }
 .chevron { color: var(--faint); font-size: 18px; line-height: 1; }
 .pick-box { display: flex; align-items: center; padding-inline-end: 10px; }
-.pick-box input { width: 22px; height: 22px; accent-color: var(--accent); }
+.pick-box { min-height: 44px; min-width: 44px; justify-content: center; cursor: pointer; }
+.pick-box input { width: 24px; height: 24px; accent-color: var(--accent); }
 .item.is-picked { background: #f4f8fd; }
 .selbar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -634,7 +638,7 @@ details.adv > #readiness { padding-bottom: 14px; }
 .thread-head { display: flex; align-items: center; gap: 10px; }
 .thread-who { flex: 1; min-width: 0; }
 .thread-who h1 { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thread-who p { font-size: 12.5px; color: var(--muted); direction: ltr; text-align: start; }
+.thread-who p { font-size: 12.5px; color: var(--muted); direction: rtl; text-align: start; unicode-bidi: plaintext; }
 .icon-btn {
   flex: 0 0 auto; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: var(--panel); border-radius: 10px; cursor: pointer;
@@ -709,7 +713,9 @@ details.adv > #readiness { padding-bottom: 14px; }
   .composer-wrap { bottom: calc(56px + var(--safe-b)); }
   /* On a phone the thread is the screen: the messages fill it and the composer sits just above the
      tab bar, instead of a short card with a large empty area under it. */
-  .thread { height: calc(100vh - 270px); max-height: none; }
+  /* dvh follows the real visible area (address bar, keyboard), so the composer cannot end up
+     under the bottom edge; vh stays as the fallback for older engines. */
+  .thread { height: calc(var(--vh, 100vh) - 270px); height: calc(100dvh - 270px); max-height: none; }
 }
 /* The composer floats over the bottom of the thread, so the list keeps room for it: at full scroll
    the newest message has to clear the composer instead of running under it. */
@@ -734,7 +740,8 @@ details.adv > #readiness { padding-bottom: 14px; }
 .composer-input {
   flex: 1; resize: none; min-height: 42px; max-height: 120px;
   padding: 10px 14px; border-radius: 14px; border: 1px solid var(--line);
-  background: var(--panel); font-size: 14.5px; line-height: 1.4; outline: none;
+  /* 16px is the size iOS does not zoom in on when the field takes focus. */
+  background: var(--panel); font-size: 16px; line-height: 1.4; outline: none;
 }
 .composer-input:focus { border-color: var(--line-strong); }
 .composer-send {
@@ -1004,3 +1011,9 @@ button.stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .slash-name { display: block; font-size: 13.5px; color: inherit; }
 .slash-body { display: block; font-size: 12.5px; color: var(--muted, #6b7280); margin-top: 2px; }
 .slash-empty { padding: 10px 12px; font-size: 12.5px; color: var(--muted, #6b7280); }
+
+/* A filter carries its own name above it, so a dropdown showing a group name is not mistaken for
+   the sort order, and a long name is cut with an ellipsis instead of pushing the row wider. */
+.filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.filter-label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+.filter-field select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
