@@ -10,6 +10,7 @@ on:
     paths:
       - 'build/**'
       - 'package.json'
+      - 'server.js'
       - 'package-lock.json'
       - '.github/workflows/windows-exe.yml'
   workflow_dispatch:
