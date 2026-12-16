@@ -372,9 +372,13 @@ export function normalisePhone(raw, defaultCountry = '20') {
   return digits
 }
 
-/** A number WhatsApp can actually address: digits, international, no leading zero. */
+/**
+ * A number WhatsApp can actually address: digits, international, no leading zero, and no longer
+ * than 13 digits. Anything longer is a lid, which is an internal id and not an address a message
+ * can be delivered to.
+ */
 export function isSendablePhone(phone) {
-  return /^[1-9]\d{7,14}$/.test(String(phone || '').replace(/\D/g, ''))
+  return /^[1-9]\d{7,12}$/.test(String(phone || '').replace(/\D/g, ''))
 }
 
 /**
@@ -417,6 +421,11 @@ const LENGTH_SLACK = 1
 export function isPlausiblePhone(raw) {
   const digits = String(raw ?? '').replace(/\D/g, '')
   if (digits.length < 8 || digits.length > 15) return false
+  // WhatsApp now hands most contacts over as a lid: a 14 to 16 digit identifier that looks exactly
+  // like an international number. They used to land in the contact list as if they were numbers,
+  // and the sync skipped them as "not a phone number" on every single run. No real mobile number
+  // is longer than 13 digits, so anything longer is a lid and never a contact.
+  if (digits.length > 13) return false
   // Longest code first, so 971 (UAE) is not read as 97 (no such code).
   const hit = [...CALLING_CODE_LENGTHS]
     .sort((a, b) => b[0].length - a[0].length)
@@ -954,13 +963,23 @@ const DEFAULT_SETTINGS = {
     days: [0, 1, 2, 3, 4, 5, 6],
     closedReply: '',
     forbidden: [],
+    // A greeting is answered on its own, whatever wording the customer used, and the menu goes
+    // after it when the message was only a greeting.
+    greetingReply: 'وعليكم السلام ورحمة الله وبركاته 🌿',
+    menu: '',
   },
 }
 
 export function settingsGet() {
   const rows = db.prepare('SELECT key, value FROM settings').all()
   const stored = Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)]))
-  return { ...DEFAULT_SETTINGS, ...stored }
+  const merged = { ...DEFAULT_SETTINGS, ...stored }
+  // Settings saved by an older build do not carry the keys added since, and a stored object used to
+  // replace the whole default. Without this, a new switch reads as missing on every existing install
+  // and the screen shows it blank even though it has a sane default.
+  merged.autoReply = { ...DEFAULT_SETTINGS.autoReply, ...(stored.autoReply || {}) }
+  merged.lock = { ...DEFAULT_SETTINGS.lock, ...(stored.lock || {}) }
+  return merged
 }
 
 export function settingsSave(patch = {}) {
@@ -1286,9 +1305,15 @@ export function messageFromBaileys(msg = {}) {
   const fromMe = !!key.fromMe
   const candidates = fromMe ? [key.remoteJid] : [key.remoteJid, key.remoteJidAlt, key.senderPn]
   const phoneJid = candidates.find((jid) => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net'))
-  if (!phoneJid) return null
-  const phone = phoneJid.split('@')[0].replace(/\D/g, '')
-  if (!isPlausiblePhone(phone)) return null
+  // WhatsApp addresses most people by a lid now (a long internal id), and only sometimes sends the
+  // phone address beside it. A message with no phone address used to be dropped, which is why a new
+  // conversation never appeared in the list: the message was thrown away, not hidden. Keep it under
+  // the lid address instead, so the conversation exists and can be opened and answered.
+  const lidJid = candidates.find((jid) => typeof jid === 'string' && /@(lid|hosted\.lid)$/.test(jid))
+  if (!phoneJid && !lidJid) return null
+  const phone = String(phoneJid || lidJid).split('@')[0].replace(/\D/g, '')
+  if (!phone) return null
+  if (phoneJid && !isPlausiblePhone(phone)) return null
   const body = messageText(msg.message || {})
   const kind = messageKind(msg.message || {})
   const quoted = quotedOf(msg.message || {})
@@ -1297,7 +1322,9 @@ export function messageFromBaileys(msg = {}) {
   return {
     waId: key.id || `${phone}-${at}-${fromMe ? 'out' : 'in'}`,
     phone,
-    jid: phoneJid,
+    jid: phoneJid || lidJid,
+    isLid: !phoneJid,
+    name: String(msg.pushName || '').trim(),
     direction: fromMe ? 'out' : 'in',
     kind,
     body: body || (kind === 'text' ? '' : `[${kind}]`),
@@ -1317,6 +1344,15 @@ export function messagesStore(rows = []) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const unread = db.prepare('INSERT INTO chat_state (chat_phone, unread) VALUES (?, 1) ON CONFLICT(chat_phone) DO UPDATE SET unread = unread + 1')
+  // A conversation that only exists under a lid still needs a row in the chat list, with whatever
+  // name WhatsApp sent with the message.
+  const chatTouchLid = db.prepare(
+    `INSERT INTO wa_chats (phone, name, unread, last_at, is_group, updated_at) VALUES (?, ?, 0, ?, 0, ?)
+     ON CONFLICT(phone) DO UPDATE SET
+       name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE wa_chats.name END,
+       last_at = COALESCE(excluded.last_at, wa_chats.last_at),
+       updated_at = excluded.updated_at`,
+  )
   let added = 0
   db.exec('BEGIN')
   try {
@@ -1326,6 +1362,7 @@ export function messagesStore(rows = []) {
       if (info.changes > 0) {
         added += 1
         if (row.direction === 'in') unread.run(row.phone)
+        if (row.isLid) chatTouchLid.run(row.phone, row.name || '', row.sentAt, ts)
         indexMessageWords(info.lastInsertRowid, row.body)
       }
     }
@@ -1392,6 +1429,40 @@ export function upsertWhatsAppChats(list = []) {
     stored += 1
   }
   return { stored }
+}
+
+/** The lid address a conversation is stored under, when WhatsApp never gave a phone address. */
+export function lidJidFor(phone) {
+  const row = db.prepare("SELECT chat_jid FROM messages WHERE chat_phone = ? AND chat_jid LIKE '%@lid' ORDER BY id DESC LIMIT 1").get(String(phone))
+  return row?.chat_jid || ''
+}
+
+/**
+ * Contacts that are really lids: a 14 to 16 digit internal id stored as if it were a phone number.
+ * They came from the sync before it learned to skip them, and every one of them is a number he
+ * cannot send to. Removed once, in one transaction, with their group membership.
+ */
+export function purgeLidContacts() {
+  if (!isOpen()) return { removed: 0 }
+  const rows = db.prepare("SELECT id, phone FROM contacts WHERE length(replace(replace(phone, '+', ''), ' ', '')) > 13").all()
+  if (!rows.length) return { removed: 0 }
+  const delMembers = db.prepare('DELETE FROM group_members WHERE contact_id = ?')
+  const delTags = db.prepare('DELETE FROM contact_tags WHERE contact_id = ?')
+  const delContact = db.prepare('DELETE FROM contacts WHERE id = ?')
+  db.exec('BEGIN')
+  try {
+    for (const r of rows) {
+      delMembers.run(r.id)
+      delTags.run(r.id)
+      delContact.run(r.id)
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+  logActivity('contacts.purge-lids', String(rows.length))
+  return { removed: rows.length }
 }
 
 export function chatList({ q = '', limit = 40, page = 1 } = {}) {
@@ -1809,6 +1880,93 @@ const normalise = (text) => String(text || '')
 
 const hasPhrase = (text, phrase) => ` ${text} `.includes(` ${phrase} `)
 
+// Every way a customer says hello, normalised the same way the message is. Longest first, so
+// "السلام عليكم ورحمه الله" is one greeting and not three.
+const GREETING_PHRASES = [
+  'السلام عليكم ورحمه الله وبركاته',
+  'السلام عليكم ورحمه الله',
+  'السلام عليكم',
+  'سلام عليكم',
+  'السلام',
+  'سلام',
+  'صباح الخير',
+  'صباح النور',
+  'مساء الخير',
+  'مساء النور',
+  'مرحبا بكم',
+  'مرحبا',
+  'اهلا وسهلا',
+  'اهلا بيك',
+  'اهلا',
+  'هاي',
+  'هلا',
+  'ازيك',
+  'ازيكم',
+  'عامل ايه',
+  'اخبارك',
+  'hello',
+  'hi',
+  'hey',
+  'good morning',
+  'good evening',
+].map((phrase) => normalise(phrase))
+
+/** The greeting a message opens with, if any. */
+function greetingMatch(text) {
+  const said = ` ${normalise(text)} `
+  return GREETING_PHRASES.find((phrase) => said.includes(` ${phrase} `)) || null
+}
+
+/** The message with its greetings taken out, so "السلام عليكم، بتفتحوا امتى" is still a question. */
+function stripGreeting(text) {
+  let said = ` ${normalise(text)} `
+  for (const phrase of GREETING_PHRASES) said = said.split(` ${phrase} `).join(' ')
+  return said.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * How close two texts are, 0 to 1: word overlap first, then a character-level fallback so a typo
+ * or a different word order still matches. This is what stops the bot needing the exact stored
+ * wording before it answers anything.
+ */
+// Words that carry no meaning on their own. Left in, they make two unrelated questions look
+// alike: "هو انتو بتفتحوا الساعة كام" and "بتفتحوا امتى" only really share one word.
+const MATCH_STOPWORDS = new Set(
+  ['هو', 'هي', 'هم', 'انتو', 'انتم', 'انا', 'احنا', 'في', 'من', 'علي', 'عن', 'ايه', 'ايه', 'كام', 'امتي', 'امتي', 'الساعه', 'يا', 'لو', 'هل', 'مع', 'ده', 'دي', 'اللي', 'بس', 'و', 'او', 'ثم', 'كان', 'كانت', 'هو'].map((w) => normalise(w)),
+)
+
+const contentWords = (text) =>
+  new Set(
+    normalise(text)
+      .split(' ')
+      .filter((w) => w.length >= 2 && !MATCH_STOPWORDS.has(w))
+      .map((w) => wordForms(w)[0] || w),
+  )
+
+function textSimilarity(a, b) {
+  const left = normalise(a)
+  const right = normalise(b)
+  if (!left || !right) return 0
+  if (left === right) return 1
+  const wordsA = contentWords(left)
+  const wordsB = contentWords(right)
+  if (!wordsA.size || !wordsB.size) return 0
+  let shared = 0
+  for (const w of wordsA) if (wordsB.has(w)) shared += 1
+  const dice = (2 * shared) / (wordsA.size + wordsB.size || 1)
+  if (shared && (left.includes(right) || right.includes(left))) return Math.max(dice, 0.9)
+  if (shared) return dice
+  // Nothing in common word for word: fall back to how much of the two strings is the same run of
+  // characters, which catches "بتفتحوا امتي" against "بتفتحوا امتى".
+  const a2 = left.replace(/\s+/g, '')
+  const b2 = right.replace(/\s+/g, '')
+  let same = 0
+  const short = a2.length <= b2.length ? a2 : b2
+  const long = a2.length <= b2.length ? b2 : a2
+  for (let i = 0; i < short.length; i += 1) if (long.includes(short.slice(i, i + 3))) same += 1
+  return (same / (short.length || 1)) * 0.5
+}
+
 const matchAny = (text, list) => list.find((phrase) => hasPhrase(text, phrase)) || null
 
 const insideHours = (config, now = new Date()) => {
@@ -1841,6 +1999,52 @@ function matchingRule(text) {
     if (!forms.length) continue
     const hit = tokens.some((tokenForms) => tokenForms.some((t) => forms.some((form) => t === form || t.startsWith(form))))
     if (hit) return rule
+  }
+  return null
+}
+
+/**
+ * The one place that decides what to say to a message, shared by the live path and the test box so
+ * the test can never disagree with what the bot actually does. A greeting is answered whatever its
+ * wording; when the message is only a greeting the menu goes after it; when there is a question
+ * inside the greeting the greeting opens the answer.
+ */
+function planAnswer(text, breaksRule) {
+  const config = settingsGet().autoReply || {}
+  const greetingLine = String(config.greetingReply || '').trim()
+  const menu = String(config.menu || '').trim()
+  const greet = greetingMatch(text)
+  const rest = greet ? stripGreeting(text) : normalise(text)
+
+  const greetOnly = () => {
+    const reply = [greetingLine, menu].filter(Boolean).join('\n\n')
+    return reply ? { kind: 'greeting', reply, ruleId: null, knowledgeId: null } : { kind: 'none', reply: '' }
+  }
+
+  if (greet && !rest) {
+    const plan = greetOnly()
+    if (plan.reply && breaksRule(plan.reply)) return { kind: 'none', reply: '', blocked: true }
+    return plan
+  }
+
+  const body = rest || normalise(text)
+  const fact = knowledgeMatch(body)
+  if (fact) {
+    const reply = greet && greetingLine ? `${greetingLine}\n\n${fact.answer}` : fact.answer
+    if (!breaksRule(reply)) return { kind: 'knowledge', reply, knowledgeId: fact.id, ruleId: null }
+    return { kind: 'none', reply: '', blocked: true }
+  }
+  const hit = matchingRule(body)
+  if (hit) {
+    const reply = greet && greetingLine ? `${greetingLine}\n\n${hit.reply}` : hit.reply
+    if (!breaksRule(reply)) return { kind: 'keyword', reply, ruleId: hit.id, knowledgeId: null }
+    return { kind: 'none', reply: '', blocked: true }
+  }
+  // A greeting with a question the bot has no answer for: the greeting and the menu are still a
+  // real answer, and the question itself goes to the queue for him.
+  if (greet) {
+    const plan = greetOnly()
+    if (plan.reply && !breaksRule(plan.reply)) return { ...plan, unanswered: body }
   }
   return null
 }
@@ -1926,22 +2130,17 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
     return forbidden.some((phrase) => said.includes(` ${phrase} `))
   }
 
-  const fact = knowledgeMatch(text)
-  if (fact && !breaksRule(fact.answer)) {
-    knowledgeHit(fact.id)
-    autoHandledMark(messageId, phone, 'knowledge')
-    return { action: 'reply', kind: 'knowledge', reply: fact.answer, ruleId: null, knowledgeId: fact.id }
-  }
-
-  const hit = matchingRule(text)
-  if (hit && !breaksRule(hit.reply)) {
-    autoHandledMark(messageId, phone, 'rule')
-    return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
+  const plan = planAnswer(text, breaksRule)
+  if (plan?.reply) {
+    if (plan.knowledgeId) knowledgeHit(plan.knowledgeId)
+    if (plan.unanswered) autoMissAdd({ phone, body })
+    autoHandledMark(messageId, phone, plan.kind)
+    return { action: 'reply', kind: plan.kind, reply: plan.reply, ruleId: plan.ruleId || null, knowledgeId: plan.knowledgeId || null }
   }
 
   // Nothing to answer with. The question is kept so he can see what the bot could not cover.
   autoMissAdd({ phone, body })
-  autoHandledMark(messageId, phone, 'none')
+  autoHandledMark(messageId, phone, plan?.blocked ? 'forbidden' : 'none')
   return { action: 'none' }
 }
 
@@ -1968,13 +2167,20 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
     const said = ` ${normalise(reply)} `
     return forbidden.some((phrase) => said.includes(` ${phrase} `))
   }
-  const fact = knowledgeMatch(text)
-  if (fact && breaksRule(fact.answer)) return { action: 'none', note: 'الرد فيه كلمة من الممنوعات، فهيتحول لك بدل ما يتبعت.' }
-  if (fact) return { action: 'reply', kind: 'knowledge', reply: fact.answer, knowledgeId: fact.id, note: 'الرد من المعلومات المحفوظة.' }
-  const hit = matchingRule(text)
-  if (hit && breaksRule(hit.reply)) return { action: 'none', note: 'الرد فيه كلمة من الممنوعات، فهيتحول لك بدل ما يتبعت.' }
-  if (hit) return { action: 'reply', kind: 'keyword', reply: hit.reply, ruleId: hit.id }
-  return { action: 'none', note: 'مفيش معلومة ولا كلمة متطابقة، فالسؤال هيتحول لك.' }
+  const plan = planAnswer(text, breaksRule)
+  if (plan?.reply) {
+    const note =
+      plan.kind === 'greeting'
+        ? 'رد سلام، ومعه المنيو لو مكتوب.'
+        : plan.unanswered
+          ? 'رد سلام مع المنيو، والسؤال نفسه هيتحول لك.'
+          : plan.kind === 'knowledge'
+            ? 'الرد من المعلومات المحفوظة.'
+            : 'الرد من كلمة محفوظة.'
+    return { action: 'reply', kind: plan.kind, reply: plan.reply, ruleId: plan.ruleId || null, knowledgeId: plan.knowledgeId || null, note }
+  }
+  if (plan?.blocked) return { action: 'none', note: 'الرد فيه كلمة من الممنوعات، فهيتحول لك بدل ما يتبعت.' }
+  return { action: 'none', note: 'مفيش معلومة ولا كلمة قريبة، فالسؤال هيتحول لك.' }
 }
 
 /* --------------------------------------------------------- knowledge base */
@@ -2039,14 +2245,24 @@ export function knowledgeMatch(text) {
   for (const item of knowledgeList()) {
     if (!item.enabled) continue
     let score = 0
-    for (const phrase of String(item.keywords).split(',')) if (phraseHit(phrase.trim())) score += 1
+    for (const phrase of String(item.keywords).split(',')) {
+      const clean = phrase.trim()
+      if (!clean) continue
+      // A phrase whose words are all there counts full. Anything else is scored by how close it
+      // is, so a different wording of the same question still finds the answer.
+      if (phraseHit(clean)) score = Math.max(score, 1)
+      else score = Math.max(score, textSimilarity(text, clean))
+    }
     if (score > bestScore) {
       best = item
       bestScore = score
     }
   }
-  return best
+  // Below this the two texts are not the same question, and answering would be a guess.
+  return bestScore >= SIMILARITY_FLOOR ? best : null
 }
+
+const SIMILARITY_FLOOR = 0.5
 
 function knowledgeHit(id) {
   db.prepare('UPDATE knowledge SET hits = hits + 1 WHERE id = ?').run(id)
@@ -2136,4 +2352,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-}
+              }
