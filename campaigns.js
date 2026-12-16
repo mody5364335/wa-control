@@ -289,6 +289,18 @@ function skipNewlyBlocked(campaignId) {
   return rows.length
 }
 
+/** The next row a rehearsal would send to, without touching it. */
+function peekNext(campaignId) {
+  return (
+    db
+      .prepare(
+        `SELECT r.* FROM campaign_recipients r JOIN contacts c ON c.id = r.contact_id
+         WHERE r.campaign_id = ? AND r.status = 'pending' AND c.dnc = 0 ORDER BY r.id LIMIT 1`,
+      )
+      .get(campaignId) || null
+  )
+}
+
 function claimNext(campaignId) {
   const next = db
     .prepare(
@@ -336,6 +348,9 @@ export async function runCampaign(id, { dryRun = false } = {}) {
   let sentThisRun = 0
   let sentInBatch = 0
   let stoppedByCap = false
+  // A rehearsal puts each row back to pending, so it needs its own record of what it has already
+  // looked at or it would claim the same row forever.
+  const rehearsed = new Set()
 
   try {
     for (;;) {
@@ -351,8 +366,14 @@ export async function runCampaign(id, { dryRun = false } = {}) {
       }
 
       skipNewlyBlocked(id)
-      const row = claimNext(id)
+      // A rehearsal never claims: claiming sets the row to processing and taking it back would race
+      // with the real run. It walks a copy of the queue instead.
+      const row = dryRun ? peekNext(id) : claimNext(id)
       if (!row) break
+      if (dryRun) {
+        if (rehearsed.has(row.id)) break
+        rehearsed.add(row.id)
+      }
 
       const contact = { name: row.name, number: row.phone, fields: renderFields(row.contact_id) }
       const { text, missing } = renderMessage(campaign.message, contact)
@@ -373,7 +394,8 @@ export async function runCampaign(id, { dryRun = false } = {}) {
       try {
         if (dryRun) {
           // A rehearsal must leave the queue exactly as it was: marking the rows sent used to empty
-          // the campaign, inflate the daily counter and make the real run send nothing.
+          // the campaign, inflate the daily counter and make the real run send nothing. The row was
+          // claimed a moment ago, so it goes back to pending, not to sent.
           await sleep(80)
           sentThisRun += 1
           continue
