@@ -845,6 +845,22 @@ export function groupUpdate(id, patch = {}) {
   return groupGet(id)
 }
 
+export async function groupSetMembersAsync(id, contactIds = []) {
+  const g = groupGet(id)
+  if (!g) return 0
+  db.prepare('DELETE FROM group_members WHERE group_id = ?').run(id)
+  const stmt = db.prepare('INSERT OR IGNORE INTO group_members (group_id, contact_id) VALUES (?, ?)')
+  let n = 0
+  for (let i = 0; i < contactIds.length; i += 1) {
+    if (contactIds[i]) {
+      stmt.run(id, contactIds[i])
+      n += 1
+    }
+    if ((i + 1) % 200 === 0) await pauseLoop()
+  }
+  return n
+}
+
 export function groupAddMembers(id, contactIds = []) {
   const stmt = db.prepare('INSERT OR IGNORE INTO group_members (group_id, contact_id) VALUES (?, ?)')
   for (const cid of contactIds) if (cid) stmt.run(id, cid)
@@ -956,12 +972,20 @@ export function settingsSave(patch = {}) {
 /* --------------------------------------------------------------- whatsapp */
 
 /** Contacts pushed by the WhatsApp client. Never overwrites a name he set himself. */
-export function upsertWhatsAppContacts(list = []) {
+const pauseLoop = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+// The iOS engine is single threaded: a few thousand synchronous statements starve the HTTP
+// server, the shell heartbeat stops hearing /api/ping and calls the server dead while it is
+// fine. Yielding every 200 rows keeps it answering.
+export async function upsertWhatsAppContacts(list = []) {
   if (!isOpen()) return { added: 0, skipped: 0 }
   let changed = 0
   let skipped = 0
   const ts = now()
+  let seen = 0
   for (const c of list) {
+    seen += 1
+    if (seen % 200 === 0) await pauseLoop()
     if (!c) continue
     const rawId = c.id || c.jid
     if (!rawId) continue
@@ -2112,4 +2136,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-  }
+}
