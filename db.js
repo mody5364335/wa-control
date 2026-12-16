@@ -312,6 +312,8 @@ function migrateChatColumns(conn) {
   add('messages', 'reply_body', 'reply_body TEXT')
   add('chat_state', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0')
   add('chat_state', 'auto_off', 'auto_off INTEGER NOT NULL DEFAULT 0')
+  // What the answer answered, so the same words twice in a row can be left alone.
+  add('auto_log', 'answer_to', 'answer_to TEXT')
 }
 
 export function closeDatabase() {
@@ -2005,8 +2007,15 @@ export function autoHandledMark(messageId, phone, action) {
   return true
 }
 
-export function autoLogAdd({ phone, ruleId = null, kind = 'keyword', body = '' } = {}) {
-  db.prepare('INSERT INTO auto_log (phone, rule_id, kind, body, at) VALUES (?, ?, ?, ?, ?)').run(String(phone), ruleId === null ? null : Number(ruleId), String(kind), String(body), now())
+export function autoLogAdd({ phone, ruleId = null, kind = 'keyword', body = '', answerTo = null } = {}) {
+  db.prepare('INSERT INTO auto_log (phone, rule_id, kind, body, answer_to, at) VALUES (?, ?, ?, ?, ?, ?)').run(
+    String(phone),
+    ruleId === null ? null : Number(ruleId),
+    String(kind),
+    String(body),
+    answerTo === null ? null : String(answerTo),
+    now(),
+  )
 }
 
 /** When this contact last had an automatic reply, so the 12-hour limit is per person. */
@@ -2014,7 +2023,12 @@ export function autoLastReplyAt(phone) {
   return db.prepare('SELECT at FROM auto_log WHERE phone = ? ORDER BY at DESC LIMIT 1').get(String(phone))?.at || null
 }
 
-/** How many automatic replies this person got since a moment, for the per-person rate limit. */
+/** The last automatic reply this person got, and the question it answered. */
+export function autoLastReply(phone) {
+  return db.prepare('SELECT at, answer_to AS answerTo FROM auto_log WHERE phone = ? ORDER BY at DESC LIMIT 1').get(String(phone)) || null
+}
+
+/** How many automatic replies this person got since a moment. Kept for the report; no longer a gate. */
 export function autoRepliesSince(phone, sinceIso) {
   return db.prepare('SELECT COUNT(*) AS n FROM auto_log WHERE phone = ? AND at >= ?').get(String(phone), String(sinceIso)).n
 }
@@ -2408,14 +2422,15 @@ export async function decideAutoReply({ messageId, phone, body, sentAt = null, n
     return { action: 'human', word: escape, notice: `+${phone} طلب حد من الفريق، الرد التلقائي وقف للمحادثة دي.` }
   }
 
-  // The rate limit is per person and counted, not one reply per window: a customer who says hello
-  // and then asks a question five minutes later used to get silence for the rest of the window.
-  const hours = Number(config.rateHours) || 12
-  const maxReplies = Math.max(1, Math.min(Number(config.maxReplies) || 3, 20))
-  const windowStart = new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString()
-  if (autoRepliesSince(phone, windowStart) >= maxReplies) {
-    autoHandledMark(messageId, phone, 'rate')
-    return { action: 'rate' }
+  // Every new message gets its own answer. What used to sit here was a cap of three replies per
+  // person per twelve hours, so after the third answer the bot went silent for that person for the
+  // rest of the window: "بيرد وبعدين بيعلق". There is no count any more, and no cooldown either: two
+  // questions a second apart are two questions, and a timer that swallows the second one is the same
+  // bug in a smaller size. The one guard left is about saying the same thing twice.
+  const last = autoLastReply(phone)
+  if (last?.answerTo && normalise(last.answerTo) === text) {
+    autoHandledMark(messageId, phone, 'repeat')
+    return { action: 'repeat' }
   }
 
   if (!insideHours(config, now)) {
@@ -2469,10 +2484,8 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
   if (contact?.dnc) return { action: 'dnc', note: 'الرقم ممنوع من الرسائل، مش هيترد عليه.' }
   const escape = matchAny(text, ESCAPE_WORDS)
   if (escape) return { action: 'human', word: escape, note: 'هيتوقف الرد التلقائي للمحادثة دي، ومش هيتقاله حاجة.' }
-  const hours = Number(config.rateHours) || 12
-  const maxReplies = Math.max(1, Math.min(Number(config.maxReplies) || 3, 20))
-  const windowStart = new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString()
-  if (autoRepliesSince(phone, windowStart) >= maxReplies) return { action: 'rate', note: `وصل حد ${maxReplies} ردود تلقائية في ${hours} ساعة، فهيترد عليه يدوي.` }
+  const last = autoLastReply(phone)
+  if (last?.answerTo && normalise(last.answerTo) === text) return { action: 'repeat', note: 'نفس الكلام اللي اترد عليه قبل كده بالظبط، مش هيتكرر الرد.' }
   if (!insideHours(config, now)) {
     const reply = String(config.closedReply || '').trim()
     return reply ? { action: 'reply', kind: 'closed', reply } : { action: 'closed', note: 'بره المواعيد ومفيش رد للمواعيد.' }
@@ -2667,4 +2680,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-}
+    }
