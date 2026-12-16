@@ -411,6 +411,7 @@
               <button data-act="target" data-target="selected" class="is-active">محددون</button>
               <button data-act="target" data-target="group">مجموعة</button>
               <button data-act="target" data-target="vip">VIP</button>
+              <button data-act="target" data-target="tags">بالوسوم</button>
               <button data-act="target" data-target="all">الكل</button>
             </div>
           </div>
@@ -418,6 +419,16 @@
           <div class="row" id="group-row" hidden>
             <select id="group-select" class="field"></select>
             <span class="hint" id="group-count"></span>
+          </div>
+
+          <div id="tags-row" hidden>
+            <label>ياخد الوسوم دي
+              <select id="tags-include" class="field" multiple size="4"></select>
+            </label>
+            <label style="margin-top:10px">ويستثني اللي عليهم
+              <select id="tags-exclude" class="field" multiple size="4"></select>
+            </label>
+            <p class="hint" id="tags-note">سيب «ياخد» فاضي لو عايز كل الأرقام ما عدا المستثنين. الممنوعين من الرسائل بيتشالوا لوحدهم.</p>
           </div>
 
           <div id="picker-block">
