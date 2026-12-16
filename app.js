@@ -732,6 +732,53 @@ async function loadAutoView() {
   }
 }
 
+function renderKnowledge(items) {
+  const box = $('#know-list')
+  const label = $('#know-count')
+  if (label) label.textContent = items.length ? count(items.length, 'معلومة', 'معلومتين', 'معلومات') : 'مفيش معلومات'
+  if (!box) return
+  box.innerHTML = items.length
+    ? items
+        .map(
+          (k) => `<div class="auto-rule${k.enabled ? '' : ' is-off'}">
+        <div class="auto-rule-main">
+          <div class="auto-rule-word">${esc(k.keywords)}</div>
+          <div class="auto-rule-reply">${esc(k.answer)}</div>
+          <div class="hint">${k.hits ? `${count(k.hits, 'رد', 'ردين', 'ردود')} من المعلومة دي` : 'لسه مردّش بيها'}</div>
+        </div>
+        <div class="row-tight">
+          <button class="btn btn-ghost btn-sm" data-act="know-delete" data-id="${k.id}">حذف</button>
+        </div>
+      </div>`,
+        )
+        .join('')
+    : '<div class="empty"><div class="empty-title">مفيش معلومات لسه</div><div class="empty-hint">اكتب المواعيد والعنوان والتوصيل والأسعار مرة واحدة، والبوت هيرد منها بالحرف من غير ما يخترع.</div></div>'
+}
+
+function renderMisses(items) {
+  const box = $('#miss-list')
+  const label = $('#miss-count')
+  if (label) label.textContent = items.length ? count(items.length, 'سؤال', 'سؤالين', 'أسئلة') : 'مفيش أسئلة'
+  if (!box) return
+  box.innerHTML = items.length
+    ? items
+        .map(
+          (m) => `<div class="item">
+        <div class="item-body">
+          <div class="item-title">${esc(m.name || `+${m.phone}`)}</div>
+          <div class="item-sub ar">${esc(m.body)}</div>
+          <div class="item-sub">${esc(fmtTime(m.at))}</div>
+        </div>
+        <div class="row-tight">
+          <button class="btn btn-ghost btn-sm" data-act="chat-open" data-phone="${esc(m.phone)}" data-name="${esc(m.name || '')}">رد</button>
+          <button class="btn btn-ghost btn-sm" data-act="miss-handled" data-id="${m.id}">شيلها</button>
+        </div>
+      </div>`,
+        )
+        .join('')
+    : '<div class="empty"><div class="empty-title">مفيش أسئلة محوّلة</div><div class="empty-hint">أي سؤال البوت ميعرفش يرد عليه هيظهر هنا بدل ما يرد بكلام من عنده.</div></div>'
+}
+
 function renderAutoView() {
   const data = state.auto || { config: {}, rules: [], stats: {} }
   const config = data.config || {}
@@ -774,6 +821,8 @@ function renderAutoView() {
           .join('')
       : '<div class="empty"><div class="empty-title">مفيش حد طلب وقف</div><div class="empty-hint">أي حد يكتب وقف أو إلغاء بيتحول هنا، وبيتوقف عنه أي إرسال، سواء الرد التلقائي شغال أو مقفول.</div></div>'
   }
+  renderKnowledge(data.knowledge || [])
+  renderMisses(data.misses || [])
   const box = $('#auto-rules')
   if (!rules.length) {
     box.innerHTML =
@@ -2448,6 +2497,39 @@ document.addEventListener('click', async (event) => {
       }
       return
     }
+    if (act === 'know-add') {
+      const keywords = ($('#know-keywords')?.value || '').trim()
+      const answer = ($('#know-answer')?.value || '').trim()
+      if (!keywords || !answer) return toast('اكتب السؤال والرد.', 'err')
+      try {
+        await api('/api/knowledge', { method: 'POST', body: { keywords, answer } })
+        $('#know-keywords').value = ''
+        $('#know-answer').value = ''
+        await loadAutoView()
+        toast('اتحفظت المعلومة.', 'ok')
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
+    if (act === 'know-delete') {
+      try {
+        await api(`/api/knowledge/${id}`, { method: 'DELETE' })
+        await loadAutoView()
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
+    if (act === 'miss-handled') {
+      try {
+        await api(`/api/auto/misses/${id}/handled`, { method: 'POST' })
+        await loadAutoView()
+      } catch (err) {
+        toast(err.message, 'err')
+      }
+      return
+    }
     if (act === 'auto-toggle' || act === 'auto-delete') {
       const rule = (state.auto?.rules || []).find((r) => r.id === id)
       if (!rule) return
@@ -2980,7 +3062,7 @@ function renderLockCard() {
   const s = lockUi.state
   const pill = $('#lock-pill')
   if (pill) {
-    pill.textContent = s.enabled ? 'مقفول' : 'مفتوح'
+    pill.textContent = s.enabled ? 'مفعّل' : 'متوقف'
     pill.className = `pill ${s.enabled ? 'pill-ok' : ''}`
   }
   if ($('#lock-setup-btn')) $('#lock-setup-btn').textContent = s.hasPin ? 'تغيير الرقم السري' : 'اختار رقم سري'
