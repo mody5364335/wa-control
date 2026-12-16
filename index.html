@@ -203,6 +203,15 @@
         </div>
 
         <div class="card">
+          <div class="card-head"><h2>الترحيب والمنيو</h2><span class="hint">أي سلام يترد عليه لوحده</span></div>
+          <p class="hint">مهما كتب العميل صيغة السلام (السلام عليكم، سلام، صباح الخير) البوت بيرد بالرد ده. ولو الرسالة كانت سلام وبس، بيبعت المنيو بعده. ولو كان فيها سلام وسؤال، بيرد السلام ويحط الرد بعده.</p>
+          <label>رد السلام<textarea id="auto-greeting" class="field" rows="2" placeholder="وعليكم السلام ورحمة الله"></textarea></label>
+          <label style="margin-top:8px">المنيو بعد السلام<textarea id="auto-menu" class="field" rows="3" placeholder="منيو الخدمات:&#10;1) بيع&#10;2) صيانة&#10;3) استفسار"></textarea></label>
+          <button class="btn btn-primary btn-sm" data-act="auto-save-greeting" style="margin-top:8px">حفظ</button>
+          <span class="hint" id="auto-greeting-status"></span>
+        </div>
+
+        <div class="card">
           <div class="card-head"><h2>الكلمات والردود</h2><span class="hint" id="auto-count">—</span></div>
           <div id="auto-rules" class="list"></div>
           <div class="auto-add">
@@ -332,6 +341,13 @@
               <option value="0">مش ممنوع</option>
               <option value="1">الممنوعين فقط</option>
             </select>
+          </div>
+          <div class="picker-tools" id="contacts-tools">
+            <div class="row-tight">
+              <button class="btn btn-quiet btn-sm" data-act="pick-all">تحديد الكل</button>
+              <button class="btn btn-quiet btn-sm" data-act="pick-none">مسح التحديد</button>
+            </div>
+            <div class="picker-count" id="contacts-selcount">مفيش حد محدد</div>
           </div>
           <div id="contacts-selbar"></div>
           <div id="contacts-list" class="list"></div>
