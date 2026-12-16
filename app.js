@@ -412,8 +412,16 @@ async function openAccount(id) {
     await api(`/api/accounts/${id}/open`, { method: 'POST' })
     state.selected.clear()
     state.editingTemplate = null
+    // Everything that belongs to the account has to be re-read on a switch: the saved replies and
+    // groups of the previous number used to stay on screen and in the "/" picker.
+    state.templates = []
+    state.groups = []
+    state.tags = []
+    state.chats = []
+    state.contacts = []
     await refreshState()
-    await loadLookups()
+    await Promise.all([loadLookups(), loadTemplates()])
+    refreshChatBadge()
     switchView('dashboard')
     toast('الحساب اتفتح.')
   } catch (err) {
@@ -3495,6 +3503,15 @@ if (lockPadEl) {
 }
 
 document.addEventListener('visibilitychange', () => {
+  // Going to the background: ask the server to write the database to disk now. The phone's engine
+  // keeps it in memory and writes on a short timer, and a suspend can land inside that window.
+  if (document.visibilityState === 'hidden') {
+    try {
+      fetch('/api/flush', { method: 'POST', keepalive: true }).catch(() => {})
+    } catch {
+      /* nothing to do if the request cannot even be made */
+    }
+  }
   if (!lockUi.state.enabled) return
   if (document.visibilityState === 'hidden') {
     lockUi.hiddenAt = Date.now()
