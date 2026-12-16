@@ -1,5 +1,7 @@
 name: Windows exe
 
+# Runs on a push that touches the build, and on demand from the Actions tab.
+
 # One download link per version: the exe is built here and attached to a GitHub release, so a
 # 98 MB file never has to be sent through a chat app again.
 on:
