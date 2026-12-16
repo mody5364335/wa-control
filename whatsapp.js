@@ -9,6 +9,7 @@ import {
   upsertWhatsAppContacts,
   groupSetMembersAsync,
   lidJidFor,
+  chatUnreadKeys,
   purgeLidContacts,
   upsertWhatsAppChats,
   db,
@@ -191,6 +192,23 @@ async function onContacts(list) {
   if (added) emit('contacts', { count: contactCount() })
 }
 
+/** Tell WhatsApp the conversation was read, so its own badge does not come back on the next sync. */
+export async function markChatRead(phone) {
+  const s = sock
+  if (!s) return false
+  const digits = digitsOf(phone)
+  if (!digits) return false
+  try {
+    const keys = chatUnreadKeys(digits)
+    if (!keys.length) return false
+    await s.readMessages(keys)
+    return true
+  } catch (err) {
+    console.log(`[chat] read receipt for ${digits} failed: ${err?.message || err}`)
+    return false
+  }
+}
+
 export function hasSession() {
   try {
     const id = activeAccountId()
@@ -231,7 +249,7 @@ function ingestMessages(list = [], source = 'live') {
   }
   let added = 0
   try {
-    added = messagesStore(rows).added
+    added = messagesStore(rows, { countUnread: source === 'live' }).added
   } catch (err) {
     console.log(`[chat] storing ${rows.length} message(s) failed: ${err?.message || err}`)
     return { added: 0 }
@@ -757,7 +775,7 @@ export function describeSendError(err) {
 }
 
 function authDirInfo() {
-  const dir = AUTH_DIR
+  const dir = authDir()
   try {
     const files = fs
       .readdirSync(dir)
