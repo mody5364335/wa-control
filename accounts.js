@@ -93,7 +93,13 @@ export function accountsList() {
       lastOpenedAt: a.lastOpenedAt || null,
       session: sessionExists(a.id),
     }))
-    .sort((a, b) => String(b.lastOpenedAt || b.createdAt || '').localeCompare(String(a.lastOpenedAt || a.createdAt || '')))
+    // Plain comparison: localeCompare pulls in collation the iOS node may not have, and these are
+    // ISO timestamps, where a code-unit comparison is the right order anyway.
+    .sort((a, b) => {
+      const left = String(b.lastOpenedAt || b.createdAt || '')
+      const right = String(a.lastOpenedAt || a.createdAt || '')
+      return left < right ? -1 : left > right ? 1 : 0
+    })
 }
 
 export function accountGet(id) {
