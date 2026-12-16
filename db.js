@@ -281,10 +281,10 @@ export function openDatabase(file) {
 function migrateSearchIndex(conn) {
   try {
     const version = conn.prepare("SELECT value FROM settings WHERE key = 'search_index_version'").get()?.value
-    if (String(version || '') === '3') return
+    if (String(version || '') === '4') return
     conn.exec('DELETE FROM message_words')
     conn.exec("INSERT INTO settings (key, value) VALUES ('search_index_upto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'")
-    conn.exec("INSERT INTO settings (key, value) VALUES ('search_index_version', '3') ON CONFLICT(key) DO UPDATE SET value = '3'")
+    conn.exec("INSERT INTO settings (key, value) VALUES ('search_index_version', '4') ON CONFLICT(key) DO UPDATE SET value = '4'")
   } catch (err) {
     console.log(`[db] search index version check failed: ${err?.message || err}`)
   }
@@ -326,6 +326,7 @@ export function closeDatabase() {
   }
   handle = null
   dbFile = null
+  resetWordStatement()
 }
 
 export const isOpen = () => Boolean(handle)
@@ -349,6 +350,17 @@ export const db = {
   get flush() {
     return handle && typeof handle.flush === 'function' ? handle.flush.bind(handle) : undefined
   },
+}
+
+/** Write everything now. The page calls this when the app goes to the background. */
+export function flushDatabase() {
+  try {
+    if (handle && typeof handle.flush === 'function') handle.flush()
+    return true
+  } catch (err) {
+    console.log(`[db] flush failed: ${err?.message || err}`)
+    return false
+  }
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -957,6 +969,9 @@ const DEFAULT_SETTINGS = {
   autoReply: {
     enabled: false,
     rateHours: 12,
+    // Up to this many automatic replies per person per window. One was too few: a greeting plus a
+    // follow-up question is two replies, and the second one used to be dropped.
+    maxReplies: 3,
     useHours: false,
     openFrom: '09:00',
     openTo: '23:00',
@@ -1012,7 +1027,13 @@ export async function upsertWhatsAppContacts(list = []) {
     // group addresses; a lid is a 14 to 16 digit identifier that looks exactly like a phone
     // number and used to land in the list as one. Anything that is not a user address is skipped,
     // not stored.
-    const candidate = String(c.jid || c.phoneNumber || rawId)
+    // WhatsApp may hand the lid over in any of these fields and the phone address in another, so
+    // look for the phone address instead of trusting the first field that is set. Taking the first
+    // one meant a contact that arrived as { id: <lid>, phoneNumber: <phone> } was skipped even
+    // though its real number was right there.
+    const options = [c.jid, c.phoneNumber, c.id, rawId].filter((v) => typeof v === 'string' && v)
+    const phoneCandidate = options.find((v) => v.endsWith('@s.whatsapp.net'))
+    const candidate = String(phoneCandidate || rawId)
     const jid = candidate.includes('@') ? candidate : `${candidate.replace(/\D/g, '')}@s.whatsapp.net`
     if (!jid.endsWith('@s.whatsapp.net')) {
       skipped += 1
@@ -1127,7 +1148,22 @@ export function sendLogAll(filters = {}) {
 }
 
 /** How many messages this number has already sent today, for the daily ceiling. */
+/**
+ * Every message that left this account today, whatever sent it. This used to count campaign
+ * recipients only, so a broadcast, a manual reply or an automatic answer never moved the number the
+ * daily ceiling is compared against, and the ceiling could be passed without anyone noticing.
+ */
 export function sentToday() {
+  const day = new Date().toISOString().slice(0, 10)
+  const campaigns = db
+    .prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('sent','delivered') AND substr(COALESCE(sent_at, updated_at), 1, 10) = ?")
+    .get(day).n
+  const direct = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE direction = 'out' AND substr(sent_at, 1, 10) = ?").get(day).n
+  return campaigns + direct
+}
+
+/** Just the campaign part, for the screens that are talking about campaigns. */
+export function sentTodayCampaigns() {
   const day = new Date().toISOString().slice(0, 10)
   return db
     .prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('sent','delivered') AND substr(COALESCE(sent_at, updated_at), 1, 10) = ?")
@@ -1300,16 +1336,35 @@ const quotedOf = (m = {}) => {
  * status post is not a chat between the account and a person, and this screen is about people.
  * A lid address is never stored as a number, exactly like the contact import.
  */
+let loggedLidShape = false
+
 export function messageFromBaileys(msg = {}) {
   const key = msg.key || {}
   const fromMe = !!key.fromMe
-  const candidates = fromMe ? [key.remoteJid] : [key.remoteJid, key.remoteJidAlt, key.senderPn]
+  // A message that arrived without its content (WhatsApp sends the envelope first and the keys or
+  // the body later) is not a message. Storing it used to write kind 'other' under the real message
+  // id, and because wa_id is unique the real one was then dropped on retry and the thread kept the
+  // stub forever.
+  const stub = !msg.message || !Object.keys(msg.message).length || Boolean(msg.messageStubType) || Array.isArray(msg.messageStubParameters)
+  if (stub) return null
+  // Every field a message key can carry an address in. Baileys 6.7.x gives senderPn (and, for
+  // group traffic, participantPn / participantAlt); remoteJidAlt only exists from 6.8, so reading
+  // it alone would miss the phone address on the version this app ships.
+  const candidates = fromMe
+    ? [key.remoteJid, key.remoteJidAlt]
+    : [key.remoteJid, key.remoteJidAlt, key.senderPn, key.senderLid, key.participantPn, key.participantAlt, key.participant]
   const phoneJid = candidates.find((jid) => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net'))
   // WhatsApp addresses most people by a lid now (a long internal id), and only sometimes sends the
   // phone address beside it. A message with no phone address used to be dropped, which is why a new
   // conversation never appeared in the list: the message was thrown away, not hidden. Keep it under
   // the lid address instead, so the conversation exists and can be opened and answered.
   const lidJid = candidates.find((jid) => typeof jid === 'string' && /@(lid|hosted\.lid)$/.test(jid))
+  // Once per run, record which fields WhatsApp actually put on a lid-addressed message: that is the
+  // only way to know from the phone whether a phone address was available and under which name.
+  if (!phoneJid && lidJid && !loggedLidShape) {
+    loggedLidShape = true
+    console.log(`[chat] a lid-addressed message carried these key fields: ${Object.keys(key).join(', ') || '(none)'}`)
+  }
   if (!phoneJid && !lidJid) return null
   const phone = String(phoneJid || lidJid).split('@')[0].replace(/\D/g, '')
   if (!phone) return null
@@ -1336,7 +1391,7 @@ export function messageFromBaileys(msg = {}) {
 }
 
 /** Store messages in one transaction, ignoring ones already stored (the same WhatsApp id). */
-export function messagesStore(rows = []) {
+export function messagesStore(rows = [], { countUnread = true } = {}) {
   if (!rows.length) return { added: 0 }
   const ts = now()
   const stmt = db.prepare(
@@ -1361,7 +1416,9 @@ export function messagesStore(rows = []) {
       const info = stmt.run(row.waId, row.phone, row.jid || '', row.direction, row.kind || 'text', row.body || '', row.status || null, row.replyTo || null, row.replyBody || null, row.sentAt, ts)
       if (info.changes > 0) {
         added += 1
-        if (row.direction === 'in') unread.run(row.phone)
+        // History that WhatsApp hands over when the account is linked, and replayed batches, are
+        // not new messages: counting them made the badge show a number nobody could clear.
+        if (row.direction === 'in' && countUnread) unread.run(row.phone)
         if (row.isLid) chatTouchLid.run(row.phone, row.name || '', row.sentAt, ts)
         indexMessageWords(info.lastInsertRowid, row.body)
       }
@@ -1410,7 +1467,7 @@ export function upsertWhatsAppChats(list = []) {
     `INSERT INTO wa_chats (phone, name, unread, last_at, is_group, updated_at) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(phone) DO UPDATE SET
        name = CASE WHEN excluded.name IS NOT NULL AND excluded.name <> '' THEN excluded.name ELSE wa_chats.name END,
-       unread = excluded.unread,
+       unread = COALESCE(excluded.unread, wa_chats.unread),
        last_at = COALESCE(excluded.last_at, wa_chats.last_at),
        is_group = excluded.is_group,
        updated_at = excluded.updated_at`,
@@ -1425,7 +1482,8 @@ export function upsertWhatsAppChats(list = []) {
     if (!digits) continue
     const ts = Number(chat?.conversationTimestamp) || 0
     const lastAt = ts ? new Date(ts * 1000).toISOString() : null
-    stmt.run(digits, chat?.name || chat?.subject || '', Number(chat?.unreadCount) || 0, lastAt, isGroup ? 1 : 0, at)
+    const unreadCount = chat?.unreadCount === undefined || chat?.unreadCount === null ? null : Number(chat.unreadCount) || 0
+    stmt.run(digits, chat?.name || chat?.subject || '', unreadCount, lastAt, isGroup ? 1 : 0, at)
     stored += 1
   }
   return { stored }
@@ -1475,12 +1533,17 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
   // chats.upsert). Only reading the messages table meant a freshly linked phone, which has the
   // contact list but no history yet, showed an empty conversation list.
   const source = `
-    SELECT m.chat_phone AS phone, MAX(m.sent_at) AS last_at, 0 AS pinned, IFNULL(c.name, '') AS name, 0 AS unread
-      FROM messages m LEFT JOIN contacts c ON c.phone = m.chat_phone
+    SELECT m.chat_phone AS phone, MAX(m.sent_at) AS last_at, IFNULL(MAX(s.pinned), 0) AS pinned, IFNULL(c.name, '') AS name, 0 AS unread
+      FROM messages m
+      LEFT JOIN contacts c ON c.phone = m.chat_phone
+      LEFT JOIN chat_state s ON s.chat_phone = m.chat_phone
      GROUP BY m.chat_phone
     UNION ALL
-    SELECT w.phone AS phone, w.last_at AS last_at, 0 AS pinned, IFNULL(NULLIF(w.name, ''), IFNULL(c2.name, '')) AS name, w.unread AS unread
-      FROM wa_chats w LEFT JOIN contacts c2 ON c2.phone = w.phone
+    SELECT w.phone AS phone, w.last_at AS last_at, IFNULL(MAX(s2.pinned), 0) AS pinned, IFNULL(NULLIF(w.name, ''), IFNULL(c2.name, '')) AS name, w.unread AS unread
+      FROM wa_chats w
+      LEFT JOIN contacts c2 ON c2.phone = w.phone
+      LEFT JOIN chat_state s2 ON s2.chat_phone = w.phone
+     GROUP BY w.phone
   `
   const filter = q ? 'WHERE (phone LIKE ? OR name LIKE ?)' : ''
 
@@ -1534,6 +1597,19 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
 
 export function chatUnreadTotal() {
   return db.prepare('SELECT IFNULL(SUM(unread), 0) AS n FROM chat_state').get().n
+}
+
+/** The inbound messages WhatsApp should be told about when a conversation is opened. */
+export function chatUnreadKeys(phone, { limit = 40 } = {}) {
+  const rows = db
+    .prepare(
+      `SELECT wa_id AS id, chat_jid AS jid FROM messages
+        WHERE chat_phone = ? AND direction = 'in'
+        ORDER BY sent_at DESC LIMIT ?`,
+    )
+    .all(String(phone), Math.min(Math.max(Number(limit) || 40, 1), 200))
+  const lid = lidJidFor(phone)
+  return rows.map((r) => ({ remoteJid: lid || r.jid || `${String(phone)}@s.whatsapp.net`, id: r.id, fromMe: false }))
 }
 
 export function chatMarkRead(phone) {
@@ -1634,7 +1710,9 @@ export function searchTokens(text) {
     if (raw.length < 2) continue
     const word = normalizeWord(raw).slice(0, 40)
     if (word.length >= 2) seen.add(word)
-    if (seen.size >= 8) break
+    // Twenty, not eight: the rest of a long message used to be unsearchable, which is exactly the
+    // part of a message somebody searches for.
+    if (seen.size >= 20) break
   }
   return [...seen]
 }
@@ -1656,10 +1734,16 @@ export function wordForms(word) {
   // و on its own is almost always the conjunction, so وبكرة is also indexed as بكرة. ب is not
   // stripped alone: it is a root letter in بيت and باب and بريد far more often than a prefix.
   if (value.length >= 5 && value.startsWith('و')) forms.add(value.slice(1))
-  return [...forms].filter((form) => form.length >= 3)
+  // Two-letter words are kept: "لا" and "ما" and the two-letter forms of a stripped article are
+  // words somebody types into the search box, and dropping them made those searches find nothing.
+  return [...forms].filter((form) => form.length >= 2)
 }
 
 let wordsInsert = null
+/** A prepared statement belongs to the database that made it, so a switch must drop it. */
+function resetWordStatement() {
+  wordsInsert = null
+}
 function indexMessageWords(messageId, body) {
   if (!messageId) return
   const words = searchTokens(body)
@@ -1822,6 +1906,11 @@ export function autoLogAdd({ phone, ruleId = null, kind = 'keyword', body = '' }
 /** When this contact last had an automatic reply, so the 12-hour limit is per person. */
 export function autoLastReplyAt(phone) {
   return db.prepare('SELECT at FROM auto_log WHERE phone = ? ORDER BY at DESC LIMIT 1').get(String(phone))?.at || null
+}
+
+/** How many automatic replies this person got since a moment, for the per-person rate limit. */
+export function autoRepliesSince(phone, sinceIso) {
+  return db.prepare('SELECT COUNT(*) AS n FROM auto_log WHERE phone = ? AND at >= ?').get(String(phone), String(sinceIso)).n
 }
 
 export function autoStats() {
@@ -2105,9 +2194,12 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
     return { action: 'human', word: escape, notice: `+${phone} طلب حد من الفريق، الرد التلقائي وقف للمحادثة دي.` }
   }
 
-  const last = autoLastReplyAt(phone)
+  // The rate limit is per person and counted, not one reply per window: a customer who says hello
+  // and then asks a question five minutes later used to get silence for the rest of the window.
   const hours = Number(config.rateHours) || 12
-  if (last && now.getTime() - new Date(last).getTime() < hours * 60 * 60 * 1000) {
+  const maxReplies = Math.max(1, Math.min(Number(config.maxReplies) || 3, 20))
+  const windowStart = new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString()
+  if (autoRepliesSince(phone, windowStart) >= maxReplies) {
     autoHandledMark(messageId, phone, 'rate')
     return { action: 'rate' }
   }
@@ -2155,9 +2247,10 @@ export function previewAutoReply({ phone = '200000000000', body = '', now = new 
   if (contact?.dnc) return { action: 'dnc', note: 'الرقم ممنوع من الرسائل، مش هيترد عليه.' }
   const escape = matchAny(text, ESCAPE_WORDS)
   if (escape) return { action: 'human', word: escape, note: 'هيتوقف الرد التلقائي للمحادثة دي، ومش هيتقاله حاجة.' }
-  const last = autoLastReplyAt(phone)
   const hours = Number(config.rateHours) || 12
-  if (last && now.getTime() - new Date(last).getTime() < hours * 60 * 60 * 1000) return { action: 'rate', note: 'اترد عليه تلقائي قبل كده في آخر ' + hours + ' ساعة.' }
+  const maxReplies = Math.max(1, Math.min(Number(config.maxReplies) || 3, 20))
+  const windowStart = new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString()
+  if (autoRepliesSince(phone, windowStart) >= maxReplies) return { action: 'rate', note: `وصل حد ${maxReplies} ردود تلقائية في ${hours} ساعة، فهيترد عليه يدوي.` }
   if (!insideHours(config, now)) {
     const reply = String(config.closedReply || '').trim()
     return reply ? { action: 'reply', kind: 'closed', reply } : { action: 'closed', note: 'بره المواعيد ومفيش رد للمواعيد.' }
@@ -2352,4 +2445,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-              }
+                         }
