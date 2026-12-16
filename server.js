@@ -86,8 +86,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.26'
-export const BUILD = '34'
+export const VERSION = '1.0.27'
+export const BUILD = '35'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -386,6 +386,29 @@ function resolveTarget(target = {}) {
          WHERE gm.group_id = ? AND c.dnc = 0`,
       )
       .all(Number(target.groupId))
+  } else if (type === 'tags') {
+    // Labels are the audience: any of the included labels, minus anyone carrying an excluded one.
+    const include = (Array.isArray(target.include) ? target.include : []).map(Number).filter(Boolean)
+    const exclude = (Array.isArray(target.exclude) ? target.exclude : []).map(Number).filter(Boolean)
+    const byInclude = include.length
+      ? db
+          .prepare(
+            `SELECT DISTINCT c.* FROM contacts c JOIN contact_tags ct ON ct.contact_id = c.id
+              WHERE ct.tag_id IN (${include.map(() => '?').join(',')})`,
+          )
+          .all(...include)
+      : db.prepare('SELECT * FROM contacts').all()
+    const blocked = new Set(
+      exclude.length
+        ? db
+            .prepare(
+              `SELECT DISTINCT contact_id FROM contact_tags WHERE tag_id IN (${exclude.map(() => '?').join(',')})`,
+            )
+            .all(...exclude)
+            .map((r) => r.contact_id)
+        : [],
+    )
+    rows = byInclude.filter((c) => !c.dnc && !blocked.has(c.id))
   } else if (type === 'tag') {
     rows = db
       .prepare(
@@ -1101,8 +1124,39 @@ function previewPayload(body = {}) {
     delayMax: delayMax ?? s.delayMax,
     dryRun: !!dryRun,
   })
+  const audience =
+    target.type === 'tags'
+      ? (() => {
+          const include = (Array.isArray(target.include) ? target.include : []).map(Number).filter(Boolean)
+          const exclude = (Array.isArray(target.exclude) ? target.exclude : []).map(Number).filter(Boolean)
+          const matched = include.length
+            ? db
+                .prepare(
+                  `SELECT COUNT(DISTINCT contact_id) AS n FROM contact_tags WHERE tag_id IN (${include.map(() => '?').join(',')})`,
+                )
+                .get(...include)?.n || 0
+            : db.prepare('SELECT COUNT(*) AS n FROM contacts').get()?.n || 0
+          const excluded = exclude.length
+            ? db
+                .prepare(
+                  `SELECT COUNT(DISTINCT contact_id) AS n FROM contact_tags WHERE tag_id IN (${exclude.map(() => '?').join(',')})`,
+                )
+                .get(...exclude)?.n || 0
+            : 0
+          const dnc = include.length
+            ? db
+                .prepare(
+                  `SELECT COUNT(DISTINCT c.id) AS n FROM contacts c JOIN contact_tags ct ON ct.contact_id = c.id
+                    WHERE ct.tag_id IN (${include.map(() => '?').join(',')}) AND c.dnc = 1`,
+                )
+                .get(...include)?.n || 0
+            : db.prepare('SELECT COUNT(*) AS n FROM contacts WHERE dnc = 1').get()?.n || 0
+          return { matched, excluded, dnc }
+        })()
+      : null
   return {
     total: recipients.length,
+    audience,
     batchSize: size,
     batchCount: Math.ceil(recipients.length / size) || 0,
     sample,
