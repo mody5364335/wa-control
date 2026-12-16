@@ -200,6 +200,8 @@ function confirmSheet({ title, text, confirmLabel = 'تأكيد', danger = false
 
 /* ------------------------------------------------------------- navigation */
 
+const STAT_TARGETS = ['contacts', 'contacts', 'log:sent', 'log:failed']
+
 const TITLES = {
   dashboard: 'لوحة التحكم',
   chats: 'المحادثات',
@@ -436,7 +438,13 @@ async function loadDashboard() {
       ['اتبعت النهاردة', num(log.todaySent), daily.cap ? `من ${num(daily.cap)}` : ''],
       ['فشل النهاردة', num(log.todayFailed), log.pending ? `${num(log.pending)} في الانتظار` : ''],
     ]
-      .map(([label, value, sub]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`)
+      // Every stat is a way in, not a decoration: tapping the contacts count opens the list, and the
+      // two send counters open the log filtered to what they count.
+      .map(
+        ([label, value, sub], i) => `<button class="stat" data-act="stat-go" data-target="${STAT_TARGETS[i]}">
+          <span class="stat-label">${label}</span><span class="stat-value">${value}</span><span class="stat-sub">${sub}</span>
+        </button>`,
+      )
       .join('')
 
     const recent = data.recentContacts || []
@@ -796,6 +804,8 @@ function renderAutoView() {
   $('#auto-closed').value = config.closedReply || ''
   const forb = $('#auto-forbidden')
   if (forb) forb.value = (config.forbidden || []).join('\n')
+  if ($('#auto-greeting')) $('#auto-greeting').value = config.greetingReply || ''
+  if ($('#auto-menu')) $('#auto-menu').value = config.menu || ''
   $('#auto-count').textContent = rules.length ? count(rules.length, 'كلمة', 'كلمتين', 'كلمات') : 'مفيش كلمات'
   // Say the state in one sentence that cannot be read two ways: rules saved but not switched on
   // means nothing is being sent, and the screen has to say exactly that.
@@ -1129,6 +1139,8 @@ function renderContacts() {
 
 /** The bar that appears once something is ticked: the count, select-all, and one delete. */
 function renderContactsSelBar() {
+  const countEl = $('#contacts-selcount')
+  if (countEl) countEl.textContent = state.selContacts.size ? `محدد: ${count(state.selContacts.size, 'رقم', 'رقمين', 'أرقام')}` : 'مفيش حد محدد'
   const el = $('#contacts-selbar')
   if (!el) return
   const n = state.selContacts.size
@@ -2245,642 +2257,691 @@ async function loadLookups() {
 document.addEventListener('click', async (event) => {
   const el = event.target.closest('[data-act]')
   if (!el) return
+  // A second tap while the first is still working used to fire the same request again: two saves,
+  // two sends. One action per control at a time, and the control shows it while it runs. The work
+  // is awaited, so the flag clears when the action has actually finished, not when it starts.
+  if (el.dataset.busy === '1') return
   const act = el.dataset.act
   const id = el.dataset.id ? Number(el.dataset.id) : null
-
+  const busy = act !== 'nav'
+  if (busy) {
+    el.dataset.busy = '1'
+    el.classList.add('is-busy')
+    el.setAttribute('aria-busy', 'true')
+  }
   try {
-    if (act === 'nav') return switchView(el.dataset.view)
-    if (act === 'accounts') return openAccountsSheet()
-    if (act === 'new-account') return newAccountSheet()
-    if (act === 'open-account') return openAccount(el.dataset.id)
-    if (act === 'close-account') {
-      return confirmSheet({
-        title: 'قفل الحساب',
-        text: 'هيقفل الرقم وترجع الأداة فاضية. البيانات والجلسة بتفضل محفوظة وتقدر تفتحه تاني.',
-        confirmLabel: 'قفل',
-        onConfirm: async () => {
-          await api('/api/accounts/close', { method: 'POST' })
-          state.selected.clear()
-          await refreshState()
-          switchView('none')
-        },
-      })
-    }
-    if (act === 'rename-account') {
-      const account = (state.accounts || []).find((a) => a.id === el.dataset.id)
-      openSheet(
-        sheetShell({
-          title: 'اسم الحساب',
-          body: `<label>الاسم<input id="acc-label" class="field" value="${esc(account?.label || '')}" /></label>`,
-          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="acc-save">حفظ</button>`,
-        }),
-      )
-      $('#acc-save').addEventListener('click', async () => {
-        await api(`/api/accounts/${el.dataset.id}`, { method: 'PATCH', body: { label: $('#acc-label').value.trim() } })
-        closeSheet()
-        await refreshState()
-        if (state.view === 'account') loadAccountView()
-        if (state.view === 'more') renderMore()
-      })
-      return
-    }
-    if (act === 'delete-account') {
-      const account = (state.accounts || []).find((a) => a.id === el.dataset.id)
-      return confirmSheet({
-        title: 'حذف حساب',
-        text: `هتحذف <b>${esc(account?.label || '')}</b> وكل بياناته: الأرقام والقوالب والحملات والسجل. مش هينفع ترجع.`,
-        confirmLabel: 'حذف نهائي',
-        danger: true,
-        onConfirm: async () => {
-          await api(`/api/accounts/${el.dataset.id}`, { method: 'DELETE' })
-          await refreshState()
-          switchView(state.active ? state.view : 'none')
-        },
-      })
-    }
-
-    /* contacts */
-    if (act === 'contacts-prev') {
-      if (state.page > 1) {
-        state.page -= 1
-        loadContacts()
-      }
-      return
-    }
-    if (act === 'contacts-next') {
-      state.page += 1
-      loadContacts()
-      return
-    }
-    if (act === 'new-contact') return contactFormSheet(null)
-    if (act === 'edit-contact') return contactFormSheet(state.contacts.find((c) => c.id === id))
-    if (act === 'toggle-dnc') {
-      const contact = state.contacts.find((c) => c.id === id)
-      await api(`/api/contacts/${id}`, { method: 'PATCH', body: { dnc: !contact.dnc, dncReason: contact.dnc ? '' : 'ممنوع من الرسائل' } })
-      toast(contact.dnc ? 'اتشال المنع.' : 'اتمنع من الرسائل.', 'ok')
-      return loadContacts()
-    }
-    if (act === 'delete-contact') {
-      const contact = state.contacts.find((c) => c.id === id)
-      return confirmSheet({
-        title: 'حذف رقم',
-        text: `هتحذف <b>${esc(contact?.name || contact?.phone || '')}</b> نهائي.`,
-        confirmLabel: 'حذف',
-        danger: true,
-        onConfirm: async () => {
-          await api(`/api/contacts/${id}`, { method: 'DELETE' })
-          toast('اتحذف.', 'ok')
-          loadContacts()
-        },
-      })
-    }
-    if (act === 'export-menu') return exportMenu(el.dataset.kind)
-    if (act === 'do-export') {
-      window.location.href = el.dataset.url
-      closeSheet()
-      return
-    }
-    if (act === 'import-open') return openImportSheet()
-
-    /* groups */
-    if (act === 'create-group') {
-      const name = $('#new-group-name').value.trim()
-      if (!name) return toast('اكتب اسم المجموعة.', 'err')
-      await api('/api/groups', { method: 'POST', body: { name, vip: $('#new-group-vip').checked } })
-      $('#new-group-name').value = ''
-      $('#new-group-vip').checked = false
-      toast('اتعملت المجموعة.', 'ok')
-      return loadGroupsView()
-    }
-    if (act === 'group-members') return openMembersSheet(state.groups.find((g) => g.id === id))
-    if (act === 'group-vip') {
-      const g = state.groups.find((x) => x.id === id)
-      await api(`/api/groups/${id}`, { method: 'PATCH', body: { vip: !g.vip } })
-      return loadGroupsView()
-    }
-    if (act === 'group-rename') {
-      const g = state.groups.find((x) => x.id === id)
-      openSheet(
-        sheetShell({
-          title: 'اسم المجموعة',
-          body: `<input id="g-name" class="field" value="${esc(g?.name || '')}" />`,
-          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="g-save">حفظ</button>`,
-        }),
-      )
-      $('#g-save').addEventListener('click', async () => {
-        await api(`/api/groups/${id}`, { method: 'PATCH', body: { name: $('#g-name').value.trim() } })
-        closeSheet()
-        loadGroupsView()
-      })
-      return
-    }
-    if (act === 'group-delete') {
-      const g = state.groups.find((x) => x.id === id)
-      return confirmSheet({
-        title: 'حذف المجموعة',
-        text: `حذف <b>${esc(g?.name || '')}</b>؟ الأرقام نفسها مش هتتحذف.`,
-        confirmLabel: 'حذف',
-        danger: true,
-        onConfirm: async () => {
-          await api(`/api/groups/${id}`, { method: 'DELETE' })
-          loadGroupsView()
-        },
-      })
-    }
-
-    /* templates */
-    if (act === 'save-tpl') {
-      const name = $('#tpl-name').value.trim()
-      const body = $('#tpl-body').value
-      if (!body.trim()) return toast('اكتب نص القالب.', 'err')
-      if (state.editingTemplate) await api(`/api/templates/${state.editingTemplate}`, { method: 'PATCH', body: { name, body } })
-      else await api('/api/templates', { method: 'POST', body: { name, body } })
-      state.editingTemplate = null
-      $('#tpl-name').value = ''
-      $('#tpl-body').value = ''
-      $('#tpl-status').textContent = 'اتحفظ على الحساب ده.'
-      await loadTemplates()
-      toast('اتحفظ القالب.', 'ok')
-      return
-    }
-    if (act === 'edit-tpl') {
-      const t = state.templates.find((x) => x.id === id)
-      state.editingTemplate = t.id
-      $('#tpl-name').value = t.name
-      $('#tpl-body').value = t.body
-      renderTemplates()
-      return
-    }
-    if (act === 'tpl-cancel') {
-      state.editingTemplate = null
-      $('#tpl-name').value = ''
-      $('#tpl-body').value = ''
-      return renderTemplates()
-    }
-    if (act === 'delete-tpl') {
-      return confirmSheet({
-        title: 'حذف قالب',
-        text: 'هيتحذف من الحساب ده نهائي.',
-        confirmLabel: 'حذف',
-        danger: true,
-        onConfirm: async () => {
-          await api(`/api/templates/${id}`, { method: 'DELETE' })
-          loadTemplates()
-        },
-      })
-    }
-    if (act === 'use-tpl') {
-      const t = state.templates.find((x) => x.id === id)
-      if (!t) return
-      switchView('send')
-      $('#message').value = t.body
-      renderPlan()
-      return
-    }
-
-    /* send */
-    if (act === 'target') {
-      state.target = el.dataset.target
-      $$('#target-seg button').forEach((b) => b.classList.toggle('is-active', b === el))
-      $('#group-row').hidden = state.target !== 'group'
-      $('#picker-block').hidden = state.target !== 'selected'
-      const tagsRow = $('#tags-row')
-      if (tagsRow) tagsRow.hidden = state.target !== 'tags'
-      if (state.target === 'tags') fillAudienceTags()
-      renderPlan()
-      return
-    }
-    if (act === 'select-all') {
-      // Every match on the server, not just the rows loaded: the account can hold thousands.
-      const q = ($('#contact-search').value || '').trim()
-      try {
-        const { ids } = await api(`/api/contacts/ids?dnc=0&sort=name&q=${encodeURIComponent(q)}`)
-        ids.forEach((id) => state.selected.add(id))
-        renderPicker()
-        renderPlan()
-        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'picker-more') {
-      loadPicker({ append: true })
-      return
-    }
-    if (act === 'pick-contact') {
-      const cid = Number(el.dataset.id)
-      if (el.checked) state.selContacts.add(cid)
-      else state.selContacts.delete(cid)
-      const row = el.closest('.item')
-      if (row) row.classList.toggle('is-picked', el.checked)
-      renderContactsSelBar()
-      return
-    }
-    if (act === 'pick-all') {
-      try {
-        const params = contactQuery()
-        params.set('sort', params.get('sort') || 'name')
-        const { ids } = await api(`/api/contacts/ids?${params}`)
-        ids.forEach((cid) => state.selContacts.add(cid))
-        renderContacts()
-        toast(`اتحدد ${count(ids.length, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'pick-none') {
-      state.selContacts.clear()
-      renderContacts()
-      return
-    }
-    if (act === 'delete-picked') {
-      return deletePickedContacts()
-    }
-    if (act === 'contact-chat') {
-      return openThread(el.dataset.phone, el.dataset.name || '')
-    }
-    if (act === 'chat-open') {
-      return openThread(el.dataset.phone, el.dataset.name || '')
-    }
-    if (act === 'chat-more') {
-      return loadChats({ append: true })
-    }
-    if (act === 'thread-back') {
-      state.threadPhone = null
-      state.threadMessages = []
-      return switchView('chats')
-    }
-    if (act === 'thread-older') {
-      const oldest = state.threadMessages[state.threadMessages.length - 1]
-      return oldest ? loadThread({ before: oldest.at, keep: true }) : undefined
-    }
-    if (act === 'thread-search') {
-      const row = $('#thread-search-row')
-      row.hidden = !row.hidden
-      if (!row.hidden) $('#thread-search-input')?.focus()
-      return
-    }
-    if (act === 'thread-search-clear') {
-      state.threadQuery = ''
-      if ($('#thread-search-input')) $('#thread-search-input').value = ''
-      $('#thread-search-row').hidden = true
-      return loadThread()
-    }
-    if (act === 'thread-export') {
-      return window.open(`/api/chats/${state.threadPhone}/export?format=csv`, '_blank')
-    }
-    if (act === 'reply-send') {
-      return sendReply()
-    }
-    if (act === 'auto-add') {
-      const keyword = ($('#auto-keyword')?.value || '').trim()
-      const reply = ($('#auto-reply')?.value || '').trim()
-      if (!keyword || !reply) return toast('اكتب الكلمة والرد.', 'err')
-      try {
-        await api('/api/auto/rules', { method: 'POST', body: { keyword, reply } })
-        $('#auto-keyword').value = ''
-        $('#auto-reply').value = ''
-        await loadAutoView()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'know-add') {
-      const keywords = ($('#know-keywords')?.value || '').trim()
-      const answer = ($('#know-answer')?.value || '').trim()
-      if (!keywords || !answer) return toast('اكتب السؤال والرد.', 'err')
-      try {
-        await api('/api/knowledge', { method: 'POST', body: { keywords, answer } })
-        $('#know-keywords').value = ''
-        $('#know-answer').value = ''
-        await loadAutoView()
-        toast('اتحفظت المعلومة.', 'ok')
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'know-delete') {
-      try {
-        await api(`/api/knowledge/${id}`, { method: 'DELETE' })
-        await loadAutoView()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'miss-handled') {
-      try {
-        await api(`/api/auto/misses/${id}/handled`, { method: 'POST' })
-        await loadAutoView()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'auto-toggle' || act === 'auto-delete') {
-      const rule = (state.auto?.rules || []).find((r) => r.id === id)
-      if (!rule) return
-      try {
-        if (act === 'auto-delete') await api(`/api/auto/rules/${id}`, { method: 'DELETE' })
-        else await api(`/api/auto/rules/${id}`, { method: 'PATCH', body: { enabled: !rule.enabled } })
-        await loadAutoView()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'auto-save-forbidden') {
-      const forbidden = ($('#auto-forbidden')?.value || '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-      return autoConfig({ forbidden })
-    }
-    if (act === 'auto-save') {
-      return autoConfig({
-        useHours: $('#auto-use-hours').checked,
-        openFrom: $('#auto-from').value.trim(),
-        openTo: $('#auto-to').value.trim(),
-        closedReply: $('#auto-closed').value.trim(),
-      })
-    }
-    if (act === 'auto-test') {
-      const body = ($('#auto-test')?.value || '').trim()
-      if (!body) return toast('اكتب رسالة تجربها.', 'err')
-      try {
-        const out = await api('/api/auto/preview', { method: 'POST', body: { body } })
-        $('#auto-test-out').innerHTML =
-          out.action === 'reply'
-            ? `<div class="auto-test-out"><span class="pill pill-ok">هيرد</span><div class="auto-test-body">${esc(out.reply)}</div></div>`
-            : `<div class="auto-test-out"><span class="pill pill-off">مش هيرد</span><div class="auto-test-body">${esc(out.note || '')}</div></div>`
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'report-export') {
-      return window.open('/api/report/weekly/export', '_blank')
-    }
-    if (act === 'search-open') {
-      return switchView('search')
-    }
-    if (act === 'search-more') {
-      return loadSearch({ append: true })
-    }
-    if (act === 'slash-pick') return pickSavedReply(id)
-    if (act === 'reply-to') {
-      const target = (state.threadMessages || []).find((m) => m.waId === el.dataset.wa)
-      if (!target) return
-      state.replyTo = { waId: target.waId, body: target.body || '' }
-      return renderReplyQuote()
-    }
-    if (act === 'reply-cancel') {
-      state.replyTo = null
-      return renderReplyQuote()
-    }
-    if (act === 'thread-pin') {
-      if (!state.threadPhone) return
-      const next = !state.threadPinned
-      try {
-        await api(`/api/chats/${state.threadPhone}/pin`, { method: 'POST', body: { pinned: next } })
-        state.threadPinned = next
-        renderThreadPin()
-        toast(next ? 'المحادثة اتثبتت فوق.' : 'المحادثة رجعت لترتيبها.')
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'select-none') {
-      state.selected.clear()
-      renderPicker()
-      renderPlan()
-      return
-    }
-    if (act === 'insert-token') {
-      const area = $('#message')
-      const insert = el.dataset.token
-      const start = area.selectionStart ?? area.value.length
-      area.value = area.value.slice(0, start) + insert + area.value.slice(area.selectionEnd ?? start)
-      area.focus()
-      area.selectionStart = area.selectionEnd = start + insert.length
-      renderPlan()
-      return
-    }
-    if (act === 'review') return openReview({ dryRun: false })
-    if (act === 'dry-run') return openReview({ dryRun: true })
-    if (act === 'save-campaign') return saveCampaignSheet()
-    if (act === 'stop-send') {
-      await api('/api/send/stop', { method: 'POST' })
-      toast('هيقف بعد الرسالة الحالية.')
-      return
-    }
-
-    /* campaigns */
-    if (act === 'campaign-start') {
-      toast('بتبدأ…')
-      await api(`/api/campaigns/${id}/start`, { method: 'POST', body: {} })
-      return loadCampaigns()
-    }
-    if (act === 'campaign-pause') {
-      await api(`/api/campaigns/${id}/pause`, { method: 'POST' })
-      return loadCampaigns()
-    }
-    if (act === 'campaign-stop') {
-      await api(`/api/campaigns/${id}/stop`, { method: 'POST' })
-      return loadCampaigns()
-    }
-    if (act === 'campaign-retry') {
-      const r = await api(`/api/campaigns/${id}/retry`, { method: 'POST' })
-      toast(`اتجدول ${num(r.requeued)} للمحاولة تاني.`, 'ok')
-      return loadCampaigns()
-    }
-    if (act === 'campaign-open') return openCampaign(id)
-    if (act === 'camp-followup') {
-      try {
-        const data = await api(`/api/campaigns/${id}/replies`)
-        const silent = data.silentPeople || []
-        openSheet(
-          sheetShell({
-            title: 'متابعة اللي مردّوش',
-            body: `<p class="summary">الحملة اتبعتت لـ${count(silent.length, 'رقم', 'رقمين', 'أرقام')} ومفيش رد منهم. المتابعة بتتحفظ كحملة مسودة، ومش بتتبعت لحد ما تفتحها وتشغّلها بنفسك.</p>
-              <div class="list" style="max-height:34vh;overflow:auto;margin:10px 0">${silent
-                .map(
-                  (r) => `<div class="item"><div class="item-body">
-                    <div class="item-title">${esc(r.name || '—')}</div>
-                    <div class="item-sub" style="direction:ltr;text-align:start">+${esc(r.phone)}</div>
-                  </div></div>`,
-                )
-                .join('')}</div>
-              <label>رسالة المتابعة<textarea id="fu-message" class="field" rows="3" placeholder="مثال: لو محتاج أي حاجة مننا قولّي."></textarea></label>`,
-            foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" data-act="camp-followup-save" data-id="${id}">احفظها كحملة</button>`,
-          }),
-        )
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'camp-followup-save') {
-      const message = ($('#fu-message')?.value || '').trim()
-      if (!message) return toast('اكتب رسالة المتابعة.', 'err')
-      try {
-        const out = await api(`/api/campaigns/${id}/followup`, { method: 'POST', body: { message } })
-        closeSheet()
-        toast(`اتحفظت حملة مسودة لـ ${count(out.recipients, 'رقم', 'رقمين', 'أرقام')}. افتحها من الحملات وشغّلها لما تكون جاهز.`, 'ok')
-        loadCampaigns()
-      } catch (err) {
-        toast(err.message, 'err')
-      }
-      return
-    }
-    if (act === 'campaign-delete') {
-      return confirmSheet({
-        title: 'حذف الحملة',
-        text: 'هتتحذف الحملة وسجل مستلميها.',
-        confirmLabel: 'حذف',
-        danger: true,
-        onConfirm: async () => {
-          await api(`/api/campaigns/${id}`, { method: 'DELETE' })
-          loadCampaigns()
-        },
-      })
-    }
-
-    /* log */
-    if (act === 'log-prev') {
-      if ((state.logPage || 1) > 1) {
-        state.logPage -= 1
-        loadLog()
-      }
-      return
-    }
-    if (act === 'log-next') {
-      state.logPage = (state.logPage || 1) + 1
-      loadLog()
-      return
-    }
-    if (act === 'log-detail') return logDetailSheet(id)
-    if (act === 'export-log') {
-      const params = new URLSearchParams({ q: $('#log-search').value.trim(), status: $('#log-status').value })
-      if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
-      const range = logRange()
-      if (range.from) params.set('from', `${range.from}T00:00:00`)
-      if (range.to) params.set('to', `${range.to}T23:59:59`)
-      openSheet(
-        sheetShell({
-          title: 'تصدير السجل',
-          body: `<div class="list">
-            <div class="item"><div class="item-body"><div class="item-title">CSV</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=csv">تنزيل</button></div></div>
-            <div class="item"><div class="item-body"><div class="item-title">Excel</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=xlsx">تنزيل</button></div></div>
-            <div class="item"><div class="item-body"><div class="item-title">JSON</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=json">تنزيل</button></div></div>
-          </div>`,
-        }),
-      )
-      return
-    }
-
-    /* account */
-    if (act === 'connect') {
-      await api('/api/connect', { method: 'POST' })
-      return refreshState()
-    }
-    if (act === 'pair') {
-      const { code } = await api('/api/pairing-code', { method: 'POST', body: { phone: $('#pair-phone').value } })
-      $('#pair-code').textContent = code
-      return
-    }
-    if (act === 'logout-device') {
-      return confirmSheet({
-        title: 'خروج من الجهاز',
-        text: 'هتفصل الجلسة عن الحساب ده. هتحتاج تمسح الكود تاني.',
-        confirmLabel: 'خروج',
-        danger: true,
-        onConfirm: async () => {
-          await api('/api/logout', { method: 'POST' })
-          await refreshState()
-        },
-      })
-    }
-    if (act === 'remove-photo') {
-      await api('/api/profile/photo', { method: 'DELETE' })
-      await loadProfile()
-      toast('اتشالت الصورة.', 'ok')
-      return
-    }
-    if (act === 'preview-profile') {
-      const field = el.dataset.field
-      const value = field === 'name' ? $('#profile-name').value : $('#profile-about').value
-      openSheet(
-        sheetShell({
-          title: 'معاينة',
-          body: `<div class="preview">${esc(value || '(فاضي)')}</div>`,
-          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="apply-profile">حفظ</button>`,
-        }),
-      )
-      $('#apply-profile').addEventListener('click', async () => {
-        await api(`/api/profile/${field}`, { method: 'POST', body: { [field]: value } })
-        closeSheet()
-        toast('اتحفظ.', 'ok')
-        refreshState()
-      })
-      return
-    }
-    if (act === 'preview-status') {
-      const text = $('#status-body').value
-      if (!text.trim() && !state.statusImage) return toast('اكتب نص أو اختار صورة.', 'err')
-      openSheet(
-        sheetShell({
-          title: 'معاينة الستوري',
-          body: `${state.statusImage ? `<img src="${state.statusImage}" alt="" style="width:100%;border-radius:10px;border:1px solid var(--line)" />` : ''}
-            ${text.trim() ? `<div class="preview">${esc(text)}</div>` : ''}
-            <p class="hint">الجمهور في واتساب إعداد على مستوى الحساب، مش لكل ستوري.</p>`,
-          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-status">نشر</button>`,
-        }),
-      )
-      $('#do-status').addEventListener('click', async () => {
-        $('#do-status').disabled = true
-        try {
-          await api('/api/status', { method: 'POST', body: { text, image: state.statusImage } })
-          closeSheet()
-          $('#status-body').value = ''
-          state.statusImage = null
-          $('#status-image-name').textContent = ''
-          $('#status-result').textContent = 'تم النشر.'
-          toast('تم النشر.', 'ok')
-        } catch (err) {
-          closeSheet()
-          $('#status-result').textContent = `فشل النشر: ${err.message}`
-        }
-      })
-      return
-    }
-    if (act === 'save-settings') return saveSettings()
-    if (act === 'lock-intro-setup') return lockIntroSetup()
-    if (act === 'lock-intro-skip') return skipLockIntro()
-    if (act === 'lock-setup') return lockSetupSheet()
-    if (act === 'lock-setup-save') return lockSetupSave()
-    if (act === 'lock-off') return lockOffSheet()
-    if (act === 'lock-off-save') return lockOffSave()
-    if (act === 'lock-idle-save') return lockIdleSave()
-    if (act === 'sync-contacts') return syncContacts()
-    if (act === 'purge-invalid') return purgeInvalidContacts()
-    if (act === 'backup') {
-      $('#backup-status').textContent = 'بيتنزل…'
-      window.location.href = '/api/backup'
-      setTimeout(() => {
-        $('#backup-status').textContent = 'اتنزلت.'
-      }, 1500)
-      return
-    }
+    await dispatchAct(el, act, id)
   } catch (err) {
     toast(err.message, 'err')
+  } finally {
+    if (busy) {
+      delete el.dataset.busy
+      el.classList.remove('is-busy')
+      el.removeAttribute('aria-busy')
+    }
   }
 })
+
+/** Every data-act control in the app, one switch. Resolves when the action it started is done. */
+async function dispatchAct(el, act, id) {
+  if (act === 'nav') return switchView(el.dataset.view)
+  if (act === 'accounts') return openAccountsSheet()
+  if (act === 'new-account') return newAccountSheet()
+  if (act === 'open-account') return openAccount(el.dataset.id)
+  if (act === 'close-account') {
+    return confirmSheet({
+      title: 'قفل الحساب',
+      text: 'هيقفل الرقم وترجع الأداة فاضية. البيانات والجلسة بتفضل محفوظة وتقدر تفتحه تاني.',
+      confirmLabel: 'قفل',
+      onConfirm: async () => {
+        await api('/api/accounts/close', { method: 'POST' })
+        state.selected.clear()
+        await refreshState()
+        switchView('none')
+      },
+    })
+  }
+  if (act === 'rename-account') {
+    const account = (state.accounts || []).find((a) => a.id === el.dataset.id)
+    openSheet(
+      sheetShell({
+        title: 'اسم الحساب',
+        body: `<label>الاسم<input id="acc-label" class="field" value="${esc(account?.label || '')}" /></label>`,
+        foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="acc-save">حفظ</button>`,
+      }),
+    )
+    $('#acc-save').addEventListener('click', async () => {
+      await api(`/api/accounts/${el.dataset.id}`, { method: 'PATCH', body: { label: $('#acc-label').value.trim() } })
+      closeSheet()
+      await refreshState()
+      if (state.view === 'account') loadAccountView()
+      if (state.view === 'more') renderMore()
+    })
+    return
+  }
+  if (act === 'delete-account') {
+    const account = (state.accounts || []).find((a) => a.id === el.dataset.id)
+    return confirmSheet({
+      title: 'حذف حساب',
+      text: `هتحذف <b>${esc(account?.label || '')}</b> وكل بياناته: الأرقام والقوالب والحملات والسجل. مش هينفع ترجع.`,
+      confirmLabel: 'حذف نهائي',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/accounts/${el.dataset.id}`, { method: 'DELETE' })
+        await refreshState()
+        switchView(state.active ? state.view : 'none')
+      },
+    })
+  }
+
+  /* contacts */
+  if (act === 'contacts-prev') {
+    if (state.page > 1) {
+      state.page -= 1
+      loadContacts()
+    }
+    return
+  }
+  if (act === 'contacts-next') {
+    state.page += 1
+    loadContacts()
+    return
+  }
+  if (act === 'new-contact') return contactFormSheet(null)
+  if (act === 'edit-contact') return contactFormSheet(state.contacts.find((c) => c.id === id))
+  if (act === 'toggle-dnc') {
+    const contact = state.contacts.find((c) => c.id === id)
+    await api(`/api/contacts/${id}`, { method: 'PATCH', body: { dnc: !contact.dnc, dncReason: contact.dnc ? '' : 'ممنوع من الرسائل' } })
+    toast(contact.dnc ? 'اتشال المنع.' : 'اتمنع من الرسائل.', 'ok')
+    return loadContacts()
+  }
+  if (act === 'delete-contact') {
+    const contact = state.contacts.find((c) => c.id === id)
+    return confirmSheet({
+      title: 'حذف رقم',
+      text: `هتحذف <b>${esc(contact?.name || contact?.phone || '')}</b> نهائي.`,
+      confirmLabel: 'حذف',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/contacts/${id}`, { method: 'DELETE' })
+        toast('اتحذف.', 'ok')
+        loadContacts()
+      },
+    })
+  }
+  if (act === 'export-menu') return exportMenu(el.dataset.kind)
+  if (act === 'do-export') {
+    window.location.href = el.dataset.url
+    closeSheet()
+    return
+  }
+  if (act === 'import-open') return openImportSheet()
+
+  /* groups */
+  if (act === 'create-group') {
+    const name = $('#new-group-name').value.trim()
+    if (!name) return toast('اكتب اسم المجموعة.', 'err')
+    await api('/api/groups', { method: 'POST', body: { name, vip: $('#new-group-vip').checked } })
+    $('#new-group-name').value = ''
+    $('#new-group-vip').checked = false
+    toast('اتعملت المجموعة.', 'ok')
+    return loadGroupsView()
+  }
+  if (act === 'group-members') return openMembersSheet(state.groups.find((g) => g.id === id))
+  if (act === 'group-vip') {
+    const g = state.groups.find((x) => x.id === id)
+    await api(`/api/groups/${id}`, { method: 'PATCH', body: { vip: !g.vip } })
+    return loadGroupsView()
+  }
+  if (act === 'group-rename') {
+    const g = state.groups.find((x) => x.id === id)
+    openSheet(
+      sheetShell({
+        title: 'اسم المجموعة',
+        body: `<input id="g-name" class="field" value="${esc(g?.name || '')}" />`,
+        foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="g-save">حفظ</button>`,
+      }),
+    )
+    $('#g-save').addEventListener('click', async () => {
+      await api(`/api/groups/${id}`, { method: 'PATCH', body: { name: $('#g-name').value.trim() } })
+      closeSheet()
+      loadGroupsView()
+    })
+    return
+  }
+  if (act === 'group-delete') {
+    const g = state.groups.find((x) => x.id === id)
+    return confirmSheet({
+      title: 'حذف المجموعة',
+      text: `حذف <b>${esc(g?.name || '')}</b>؟ الأرقام نفسها مش هتتحذف.`,
+      confirmLabel: 'حذف',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/groups/${id}`, { method: 'DELETE' })
+        loadGroupsView()
+      },
+    })
+  }
+
+  /* templates */
+  if (act === 'save-tpl') {
+    const name = $('#tpl-name').value.trim()
+    const body = $('#tpl-body').value
+    if (!body.trim()) return toast('اكتب نص القالب.', 'err')
+    if (state.editingTemplate) await api(`/api/templates/${state.editingTemplate}`, { method: 'PATCH', body: { name, body } })
+    else await api('/api/templates', { method: 'POST', body: { name, body } })
+    state.editingTemplate = null
+    $('#tpl-name').value = ''
+    $('#tpl-body').value = ''
+    $('#tpl-status').textContent = 'اتحفظ على الحساب ده.'
+    await loadTemplates()
+    toast('اتحفظ القالب.', 'ok')
+    return
+  }
+  if (act === 'edit-tpl') {
+    const t = state.templates.find((x) => x.id === id)
+    state.editingTemplate = t.id
+    $('#tpl-name').value = t.name
+    $('#tpl-body').value = t.body
+    renderTemplates()
+    return
+  }
+  if (act === 'tpl-cancel') {
+    state.editingTemplate = null
+    $('#tpl-name').value = ''
+    $('#tpl-body').value = ''
+    return renderTemplates()
+  }
+  if (act === 'delete-tpl') {
+    return confirmSheet({
+      title: 'حذف قالب',
+      text: 'هيتحذف من الحساب ده نهائي.',
+      confirmLabel: 'حذف',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/templates/${id}`, { method: 'DELETE' })
+        loadTemplates()
+      },
+    })
+  }
+  if (act === 'use-tpl') {
+    const t = state.templates.find((x) => x.id === id)
+    if (!t) return
+    switchView('send')
+    $('#message').value = t.body
+    renderPlan()
+    return
+  }
+
+  /* send */
+  if (act === 'target') {
+    state.target = el.dataset.target
+    $$('#target-seg button').forEach((b) => b.classList.toggle('is-active', b === el))
+    $('#group-row').hidden = state.target !== 'group'
+    $('#picker-block').hidden = state.target !== 'selected'
+    const tagsRow = $('#tags-row')
+    if (tagsRow) tagsRow.hidden = state.target !== 'tags'
+    if (state.target === 'tags') fillAudienceTags()
+    renderPlan()
+    return
+  }
+  if (act === 'stat-go') {
+    const [view, status] = String(el.dataset.target || '').split(':')
+    switchView(view)
+    if (view === 'log') {
+      const sel = $('#log-status')
+      if (sel) sel.value = status === 'failed' ? 'failed' : ''
+      loadLog()
+    }
+    return
+  }
+  if (act === 'select-all') {
+    // Every match on the server, not just the rows loaded: the account can hold thousands.
+    const q = ($('#contact-search').value || '').trim()
+    try {
+      const { ids } = await api(`/api/contacts/ids?dnc=0&sort=name&q=${encodeURIComponent(q)}`)
+      ids.forEach((id) => state.selected.add(id))
+      renderPicker()
+      renderPlan()
+      toast(`اتحدد ${count(ids.length, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'picker-more') {
+    loadPicker({ append: true })
+    return
+  }
+  if (act === 'pick-contact') {
+    const cid = Number(el.dataset.id)
+    if (el.checked) state.selContacts.add(cid)
+    else state.selContacts.delete(cid)
+    const row = el.closest('.item')
+    if (row) row.classList.toggle('is-picked', el.checked)
+    renderContactsSelBar()
+    return
+  }
+  if (act === 'pick-all') {
+    try {
+      const params = contactQuery()
+      params.set('sort', params.get('sort') || 'name')
+      const { ids } = await api(`/api/contacts/ids?${params}`)
+      ids.forEach((cid) => state.selContacts.add(cid))
+      renderContacts()
+      toast(`اتحدد ${count(ids.length, 'رقم', 'رقمين', 'أرقام')}.`, 'ok')
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'pick-none') {
+    // A tap that does nothing reads as a broken button, so an empty selection says so.
+    if (!state.selContacts.size) return toast('مفيش حد محدد.', 'err')
+    state.selContacts.clear()
+    renderContacts()
+    return
+  }
+  if (act === 'delete-picked') {
+    return deletePickedContacts()
+  }
+  if (act === 'contact-chat') {
+    return openThread(el.dataset.phone, el.dataset.name || '')
+  }
+  if (act === 'chat-open') {
+    return openThread(el.dataset.phone, el.dataset.name || '')
+  }
+  if (act === 'chat-more') {
+    return loadChats({ append: true })
+  }
+  if (act === 'thread-back') {
+    state.threadPhone = null
+    state.threadMessages = []
+    return switchView('chats')
+  }
+  if (act === 'thread-older') {
+    const oldest = state.threadMessages[state.threadMessages.length - 1]
+    return oldest ? loadThread({ before: oldest.at, keep: true }) : undefined
+  }
+  if (act === 'thread-search') {
+    const row = $('#thread-search-row')
+    row.hidden = !row.hidden
+    if (!row.hidden) $('#thread-search-input')?.focus()
+    return
+  }
+  if (act === 'thread-search-clear') {
+    state.threadQuery = ''
+    if ($('#thread-search-input')) $('#thread-search-input').value = ''
+    $('#thread-search-row').hidden = true
+    return loadThread()
+  }
+  if (act === 'thread-export') {
+    return window.open(`/api/chats/${state.threadPhone}/export?format=csv`, '_blank')
+  }
+  if (act === 'reply-send') {
+    return sendReply()
+  }
+  if (act === 'auto-add') {
+    const keyword = ($('#auto-keyword')?.value || '').trim()
+    const reply = ($('#auto-reply')?.value || '').trim()
+    if (!keyword || !reply) return toast('اكتب الكلمة والرد.', 'err')
+    try {
+      await api('/api/auto/rules', { method: 'POST', body: { keyword, reply } })
+      $('#auto-keyword').value = ''
+      $('#auto-reply').value = ''
+      await loadAutoView()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'know-add') {
+    const keywords = ($('#know-keywords')?.value || '').trim()
+    const answer = ($('#know-answer')?.value || '').trim()
+    if (!keywords || !answer) return toast('اكتب السؤال والرد.', 'err')
+    try {
+      await api('/api/knowledge', { method: 'POST', body: { keywords, answer } })
+      $('#know-keywords').value = ''
+      $('#know-answer').value = ''
+      await loadAutoView()
+      toast('اتحفظت المعلومة.', 'ok')
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'know-delete') {
+    try {
+      await api(`/api/knowledge/${id}`, { method: 'DELETE' })
+      await loadAutoView()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'miss-handled') {
+    try {
+      await api(`/api/auto/misses/${id}/handled`, { method: 'POST' })
+      await loadAutoView()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'auto-toggle' || act === 'auto-delete') {
+    const rule = (state.auto?.rules || []).find((r) => r.id === id)
+    if (!rule) return
+    try {
+      if (act === 'auto-delete') await api(`/api/auto/rules/${id}`, { method: 'DELETE' })
+      else await api(`/api/auto/rules/${id}`, { method: 'PATCH', body: { enabled: !rule.enabled } })
+      await loadAutoView()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'auto-save-greeting') {
+    const status = $('#auto-greeting-status')
+    const greetingReply = ($('#auto-greeting')?.value || '').trim()
+    const menu = ($('#auto-menu')?.value || '').trim()
+    if (!greetingReply && !menu) {
+      if (status) status.textContent = 'اكتب رد السلام الأول.'
+      return
+    }
+    try {
+      await api('/api/auto/config', { method: 'POST', body: { greetingReply, menu } })
+      if (status) status.textContent = 'اتحفظ.'
+      toast('الترحيب اتحفظ.', 'ok')
+    } catch (err) {
+      if (status) status.textContent = err.message
+    }
+    return
+  }
+  if (act === 'auto-save-forbidden') {
+    const forbidden = ($('#auto-forbidden')?.value || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    return autoConfig({ forbidden })
+  }
+  if (act === 'auto-save') {
+    return autoConfig({
+      useHours: $('#auto-use-hours').checked,
+      openFrom: $('#auto-from').value.trim(),
+      openTo: $('#auto-to').value.trim(),
+      closedReply: $('#auto-closed').value.trim(),
+    })
+  }
+  if (act === 'auto-test') {
+    const body = ($('#auto-test')?.value || '').trim()
+    if (!body) return toast('اكتب رسالة تجربها.', 'err')
+    try {
+      const out = await api('/api/auto/preview', { method: 'POST', body: { body } })
+      $('#auto-test-out').innerHTML =
+        out.action === 'reply'
+          ? `<div class="auto-test-out"><span class="pill pill-ok">هيرد</span><div class="auto-test-body">${esc(out.reply)}</div></div>`
+          : `<div class="auto-test-out"><span class="pill pill-off">مش هيرد</span><div class="auto-test-body">${esc(out.note || '')}</div></div>`
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'report-export') {
+    return window.open('/api/report/weekly/export', '_blank')
+  }
+  if (act === 'search-open') {
+    return switchView('search')
+  }
+  if (act === 'search-more') {
+    return loadSearch({ append: true })
+  }
+  if (act === 'slash-pick') return pickSavedReply(id)
+  if (act === 'reply-to') {
+    const target = (state.threadMessages || []).find((m) => m.waId === el.dataset.wa)
+    if (!target) return
+    state.replyTo = { waId: target.waId, body: target.body || '' }
+    return renderReplyQuote()
+  }
+  if (act === 'reply-cancel') {
+    state.replyTo = null
+    return renderReplyQuote()
+  }
+  if (act === 'thread-pin') {
+    if (!state.threadPhone) return
+    const next = !state.threadPinned
+    try {
+      await api(`/api/chats/${state.threadPhone}/pin`, { method: 'POST', body: { pinned: next } })
+      state.threadPinned = next
+      renderThreadPin()
+      toast(next ? 'المحادثة اتثبتت فوق.' : 'المحادثة رجعت لترتيبها.')
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'select-none') {
+    state.selected.clear()
+    renderPicker()
+    renderPlan()
+    return
+  }
+  if (act === 'insert-token') {
+    const area = $('#message')
+    const insert = el.dataset.token
+    const start = area.selectionStart ?? area.value.length
+    area.value = area.value.slice(0, start) + insert + area.value.slice(area.selectionEnd ?? start)
+    area.focus()
+    area.selectionStart = area.selectionEnd = start + insert.length
+    renderPlan()
+    return
+  }
+  if (act === 'review') return openReview({ dryRun: false })
+  if (act === 'dry-run') return openReview({ dryRun: true })
+  if (act === 'save-campaign') return saveCampaignSheet()
+  if (act === 'stop-send') {
+    await api('/api/send/stop', { method: 'POST' })
+    toast('هيقف بعد الرسالة الحالية.')
+    return
+  }
+
+  /* campaigns */
+  if (act === 'campaign-start') {
+    toast('بتبدأ…')
+    await api(`/api/campaigns/${id}/start`, { method: 'POST', body: {} })
+    return loadCampaigns()
+  }
+  if (act === 'campaign-pause') {
+    await api(`/api/campaigns/${id}/pause`, { method: 'POST' })
+    return loadCampaigns()
+  }
+  if (act === 'campaign-stop') {
+    await api(`/api/campaigns/${id}/stop`, { method: 'POST' })
+    return loadCampaigns()
+  }
+  if (act === 'campaign-retry') {
+    const r = await api(`/api/campaigns/${id}/retry`, { method: 'POST' })
+    toast(`اتجدول ${num(r.requeued)} للمحاولة تاني.`, 'ok')
+    return loadCampaigns()
+  }
+  if (act === 'campaign-open') return openCampaign(id)
+  if (act === 'camp-followup') {
+    try {
+      const data = await api(`/api/campaigns/${id}/replies`)
+      const silent = data.silentPeople || []
+      openSheet(
+        sheetShell({
+          title: 'متابعة اللي مردّوش',
+          body: `<p class="summary">الحملة اتبعتت لـ${count(silent.length, 'رقم', 'رقمين', 'أرقام')} ومفيش رد منهم. المتابعة بتتحفظ كحملة مسودة، ومش بتتبعت لحد ما تفتحها وتشغّلها بنفسك.</p>
+            <div class="list" style="max-height:34vh;overflow:auto;margin:10px 0">${silent
+              .map(
+                (r) => `<div class="item"><div class="item-body">
+                  <div class="item-title">${esc(r.name || '—')}</div>
+                  <div class="item-sub" style="direction:ltr;text-align:start">+${esc(r.phone)}</div>
+                </div></div>`,
+              )
+              .join('')}</div>
+            <label>رسالة المتابعة<textarea id="fu-message" class="field" rows="3" placeholder="مثال: لو محتاج أي حاجة مننا قولّي."></textarea></label>`,
+          foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" data-act="camp-followup-save" data-id="${id}">احفظها كحملة</button>`,
+        }),
+      )
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'camp-followup-save') {
+    const message = ($('#fu-message')?.value || '').trim()
+    if (!message) return toast('اكتب رسالة المتابعة.', 'err')
+    try {
+      const out = await api(`/api/campaigns/${id}/followup`, { method: 'POST', body: { message } })
+      closeSheet()
+      toast(`اتحفظت حملة مسودة لـ ${count(out.recipients, 'رقم', 'رقمين', 'أرقام')}. افتحها من الحملات وشغّلها لما تكون جاهز.`, 'ok')
+      loadCampaigns()
+    } catch (err) {
+      toast(err.message, 'err')
+    }
+    return
+  }
+  if (act === 'campaign-delete') {
+    return confirmSheet({
+      title: 'حذف الحملة',
+      text: 'هتتحذف الحملة وسجل مستلميها.',
+      confirmLabel: 'حذف',
+      danger: true,
+      onConfirm: async () => {
+        await api(`/api/campaigns/${id}`, { method: 'DELETE' })
+        loadCampaigns()
+      },
+    })
+  }
+
+  /* log */
+  if (act === 'log-prev') {
+    if ((state.logPage || 1) > 1) {
+      state.logPage -= 1
+      loadLog()
+    }
+    return
+  }
+  if (act === 'log-next') {
+    state.logPage = (state.logPage || 1) + 1
+    loadLog()
+    return
+  }
+  if (act === 'log-detail') return logDetailSheet(id)
+  if (act === 'export-log') {
+    const params = new URLSearchParams({ q: $('#log-search').value.trim(), status: $('#log-status').value })
+    if ($('#log-campaign').value) params.set('campaign', $('#log-campaign').value)
+    const range = logRange()
+    if (range.from) params.set('from', `${range.from}T00:00:00`)
+    if (range.to) params.set('to', `${range.to}T23:59:59`)
+    openSheet(
+      sheetShell({
+        title: 'تصدير السجل',
+        body: `<div class="list">
+          <div class="item"><div class="item-body"><div class="item-title">CSV</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=csv">تنزيل</button></div></div>
+          <div class="item"><div class="item-body"><div class="item-title">Excel</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=xlsx">تنزيل</button></div></div>
+          <div class="item"><div class="item-body"><div class="item-title">JSON</div></div><div class="item-end"><button class="btn btn-ghost btn-sm" data-act="do-export" data-url="/api/log/export?${params}&format=json">تنزيل</button></div></div>
+        </div>`,
+      }),
+    )
+    return
+  }
+
+  /* account */
+  if (act === 'connect') {
+    await api('/api/connect', { method: 'POST' })
+    return refreshState()
+  }
+  if (act === 'pair') {
+    const { code } = await api('/api/pairing-code', { method: 'POST', body: { phone: $('#pair-phone').value } })
+    $('#pair-code').textContent = code
+    return
+  }
+  if (act === 'logout-device') {
+    return confirmSheet({
+      title: 'خروج من الجهاز',
+      text: 'هتفصل الجلسة عن الحساب ده. هتحتاج تمسح الكود تاني.',
+      confirmLabel: 'خروج',
+      danger: true,
+      onConfirm: async () => {
+        await api('/api/logout', { method: 'POST' })
+        await refreshState()
+      },
+    })
+  }
+  if (act === 'remove-photo') {
+    await api('/api/profile/photo', { method: 'DELETE' })
+    await loadProfile()
+    toast('اتشالت الصورة.', 'ok')
+    return
+  }
+  if (act === 'preview-profile') {
+    const field = el.dataset.field
+    const value = field === 'name' ? $('#profile-name').value : $('#profile-about').value
+    openSheet(
+      sheetShell({
+        title: 'معاينة',
+        body: `<div class="preview">${esc(value || '(فاضي)')}</div>`,
+        foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="apply-profile">حفظ</button>`,
+      }),
+    )
+    $('#apply-profile').addEventListener('click', async () => {
+      await api(`/api/profile/${field}`, { method: 'POST', body: { [field]: value } })
+      closeSheet()
+      toast('اتحفظ.', 'ok')
+      refreshState()
+    })
+    return
+  }
+  if (act === 'preview-status') {
+    const text = $('#status-body').value
+    if (!text.trim() && !state.statusImage) return toast('اكتب نص أو اختار صورة.', 'err')
+    openSheet(
+      sheetShell({
+        title: 'معاينة الستوري',
+        body: `${state.statusImage ? `<img src="${state.statusImage}" alt="" style="width:100%;border-radius:10px;border:1px solid var(--line)" />` : ''}
+          ${text.trim() ? `<div class="preview">${esc(text)}</div>` : ''}
+          <p class="hint">الجمهور في واتساب إعداد على مستوى الحساب، مش لكل ستوري.</p>`,
+        foot: `<button class="btn btn-ghost" data-close>إلغاء</button><button class="btn btn-primary" id="do-status">نشر</button>`,
+      }),
+    )
+    $('#do-status').addEventListener('click', async () => {
+      $('#do-status').disabled = true
+      try {
+        await api('/api/status', { method: 'POST', body: { text, image: state.statusImage } })
+        closeSheet()
+        $('#status-body').value = ''
+        state.statusImage = null
+        $('#status-image-name').textContent = ''
+        $('#status-result').textContent = 'تم النشر.'
+        toast('تم النشر.', 'ok')
+      } catch (err) {
+        closeSheet()
+        $('#status-result').textContent = `فشل النشر: ${err.message}`
+      }
+    })
+    return
+  }
+  if (act === 'save-settings') return saveSettings()
+  if (act === 'lock-intro-setup') return lockIntroSetup()
+  if (act === 'lock-intro-skip') return skipLockIntro()
+  if (act === 'lock-setup') return lockSetupSheet()
+  if (act === 'lock-setup-save') return lockSetupSave()
+  if (act === 'lock-off') return lockOffSheet()
+  if (act === 'lock-off-save') return lockOffSave()
+  if (act === 'lock-idle-save') return lockIdleSave()
+  if (act === 'sync-contacts') return syncContacts()
+  if (act === 'purge-invalid') return purgeInvalidContacts()
+  if (act === 'backup') {
+    $('#backup-status').textContent = 'بيتنزل…'
+    window.location.href = '/api/backup'
+    setTimeout(() => {
+      $('#backup-status').textContent = 'اتنزلت.'
+    }, 1500)
+    return
+  }
+}
 
 /* ----------------------------------------------------------- input events */
 
