@@ -107,6 +107,15 @@ void WAInstallCrashHandlers(void) {
 
 @implementation AppDelegate
 
+// LSSupportsOpeningDocumentsInPlace is set in Info.plist so his backups are reachable in Files.
+// UIKit requires the delegate to implement this method when that key is present: without it, the
+// scene lifecycle throws NSInternalInconsistencyException and the app dies with SIGABRT on the
+// first document interaction. Nothing needs opening here, so it answers NO and stays up.
+- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
+    return NO;
+}
+
+
 - (void)startNode {
     NSBundle *bundle = [NSBundle mainBundle];
     NSString *script = [bundle pathForResource:@"nodejs-project/main" ofType:@"js"];
