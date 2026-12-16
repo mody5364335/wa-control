@@ -982,6 +982,9 @@ const DEFAULT_SETTINGS = {
     // after it when the message was only a greeting.
     greetingReply: 'وعليكم السلام ورحمة الله وبركاته 🌿',
     menu: '',
+    // An outside bot that answers questions, if he has one. Off until it is switched on, and the
+    // local matcher answers whenever it is off, unreachable, or has nothing to say.
+    worker: { enabled: false, url: '', key: '', clientId: null, timeoutMs: 4000 },
   },
 }
 
@@ -1149,25 +1152,58 @@ export function sendLogAll(filters = {}) {
 
 /** How many messages this number has already sent today, for the daily ceiling. */
 /**
+ * The start of today and of tomorrow in the user's own timezone, as UTC instants. A cap that resets
+ * at UTC midnight is wrong for someone in Cairo: it would hand out a fresh allowance at 2am.
+ */
+export function dayRange(now = new Date(), timeZone = 'Africa/Cairo') {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(now)
+  const get = (type) => Number(parts.find((p) => p.type === type)?.value || 0)
+  const localAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'))
+  const offset = localAsUtc - now.getTime()
+  const startOfLocalDay = Date.UTC(get('year'), get('month') - 1, get('day')) - offset
+  return { from: new Date(startOfLocalDay).toISOString(), to: new Date(startOfLocalDay + 24 * 60 * 60 * 1000).toISOString() }
+}
+
+/**
  * Every message that left this account today, whatever sent it. This used to count campaign
  * recipients only, so a broadcast, a manual reply or an automatic answer never moved the number the
- * daily ceiling is compared against, and the ceiling could be passed without anyone noticing.
+ * daily ceiling is compared against. WhatsApp echoes our own campaign sends back as outgoing
+ * messages, so those are excluded by matching them to the campaign row that produced them, and
+ * failed sends are not counted at all.
  */
-export function sentToday() {
-  const day = new Date().toISOString().slice(0, 10)
+export function sentToday(now = new Date()) {
+  const { from, to } = dayRange(now)
   const campaigns = db
-    .prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('sent','delivered') AND substr(COALESCE(sent_at, updated_at), 1, 10) = ?")
-    .get(day).n
-  const direct = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE direction = 'out' AND substr(sent_at, 1, 10) = ?").get(day).n
+    .prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('sent','delivered') AND COALESCE(sent_at, updated_at) >= ? AND COALESCE(sent_at, updated_at) < ?")
+    .get(from, to).n
+  const direct = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM messages m
+        WHERE m.direction = 'out'
+          AND m.status IN ('sent','delivered','read')
+          AND m.sent_at >= ? AND m.sent_at < ?
+          AND NOT EXISTS (
+            SELECT 1 FROM campaign_recipients r
+             WHERE r.phone = m.chat_phone AND r.rendered = m.body AND r.status IN ('sent','delivered')
+          )`,
+    )
+    .get(from, to).n
   return campaigns + direct
 }
 
-/** Just the campaign part, for the screens that are talking about campaigns. */
-export function sentTodayCampaigns() {
-  const day = new Date().toISOString().slice(0, 10)
-  return db
-    .prepare("SELECT COUNT(*) AS n FROM campaign_recipients WHERE status IN ('sent','delivered') AND substr(COALESCE(sent_at, updated_at), 1, 10) = ?")
-    .get(day).n
+/** How many more messages may leave today before the daily ceiling is reached. */
+export function capLeft(now = new Date()) {
+  const cap = Math.max(1, Number(settingsGet().maxPerDay) || 500)
+  return Math.max(0, cap - sentToday(now))
 }
 
 export function logSummary() {
@@ -1345,8 +1381,14 @@ export function messageFromBaileys(msg = {}) {
   // the body later) is not a message. Storing it used to write kind 'other' under the real message
   // id, and because wa_id is unique the real one was then dropped on retry and the thread kept the
   // stub forever.
-  const stub = !msg.message || !Object.keys(msg.message).length || Boolean(msg.messageStubType) || Array.isArray(msg.messageStubParameters)
-  if (stub) return null
+  // A group message is not a one-to-one conversation. Its participant field is a phone jid, and
+  // taking it as the chat address filed group messages as direct messages from whoever wrote them,
+  // counted them unread and let the auto-reply answer them. Groups have no storage of their own yet,
+  // so they are left out until they do.
+  if (typeof key.remoteJid === 'string' && /@(g\.us|broadcast|newsletter)$/.test(key.remoteJid)) return null
+  // A message with no content of its own is a stub: the envelope without the body, or a protocol
+  // notice. Only drop it when there is nothing to show - an edit or a revoke carries real text.
+  const stub = !msg.message || !Object.keys(msg.message).length
   // Every field a message key can carry an address in. Baileys 6.7.x gives senderPn (and, for
   // group traffic, participantPn / participantAlt); remoteJidAlt only exists from 6.8, so reading
   // it alone would miss the phone address on the version this app ships.
@@ -1399,6 +1441,7 @@ export function messagesStore(rows = [], { countUnread = true } = {}) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
   const unread = db.prepare('INSERT INTO chat_state (chat_phone, unread) VALUES (?, 1) ON CONFLICT(chat_phone) DO UPDATE SET unread = unread + 1')
+  const readCursor = db.prepare('SELECT last_read_at FROM chat_state WHERE chat_phone = ?')
   // A conversation that only exists under a lid still needs a row in the chat list, with whatever
   // name WhatsApp sent with the message.
   const chatTouchLid = db.prepare(
@@ -1416,9 +1459,13 @@ export function messagesStore(rows = [], { countUnread = true } = {}) {
       const info = stmt.run(row.waId, row.phone, row.jid || '', row.direction, row.kind || 'text', row.body || '', row.status || null, row.replyTo || null, row.replyBody || null, row.sentAt, ts)
       if (info.changes > 0) {
         added += 1
-        // History that WhatsApp hands over when the account is linked, and replayed batches, are
-        // not new messages: counting them made the badge show a number nobody could clear.
-        if (row.direction === 'in' && countUnread) unread.run(row.phone)
+        // A message counts as unread only when it is newer than the last time this conversation was
+        // opened. That is the read cursor, and it makes history sync, replayed batches and a
+        // reconnect that re-sends old messages all harmless without a per-source rule.
+        if (row.direction === 'in') {
+          const readAt = readCursor.get(row.phone)?.last_read_at || null
+          if (!readAt || String(row.sentAt || '') > String(readAt)) unread.run(row.phone)
+        }
         if (row.isLid) chatTouchLid.run(row.phone, row.name || '', row.sentAt, ts)
         indexMessageWords(info.lastInsertRowid, row.body)
       }
@@ -1482,8 +1529,9 @@ export function upsertWhatsAppChats(list = []) {
     if (!digits) continue
     const ts = Number(chat?.conversationTimestamp) || 0
     const lastAt = ts ? new Date(ts * 1000).toISOString() : null
-    const unreadCount = chat?.unreadCount === undefined || chat?.unreadCount === null ? null : Number(chat.unreadCount) || 0
-    stmt.run(digits, chat?.name || chat?.subject || '', unreadCount, lastAt, isGroup ? 1 : 0, at)
+    // WhatsApp's own unreadCount is not stored as our count: two numbers that disagree made the row
+    // badge and the tab badge tell different stories. The count comes from chat_state alone.
+    stmt.run(digits, chat?.name || chat?.subject || '', 0, lastAt, isGroup ? 1 : 0, at)
     stored += 1
   }
   return { stored }
@@ -1539,7 +1587,7 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
       LEFT JOIN chat_state s ON s.chat_phone = m.chat_phone
      GROUP BY m.chat_phone
     UNION ALL
-    SELECT w.phone AS phone, w.last_at AS last_at, IFNULL(MAX(s2.pinned), 0) AS pinned, IFNULL(NULLIF(w.name, ''), IFNULL(c2.name, '')) AS name, w.unread AS unread
+    SELECT w.phone AS phone, w.last_at AS last_at, IFNULL(MAX(s2.pinned), 0) AS pinned, IFNULL(NULLIF(w.name, ''), IFNULL(c2.name, '')) AS name, IFNULL(MAX(s2.unread), 0) AS unread
       FROM wa_chats w
       LEFT JOIN contacts c2 ON c2.phone = w.phone
       LEFT JOIN chat_state s2 ON s2.chat_phone = w.phone
@@ -1555,7 +1603,7 @@ export function chatList({ q = '', limit = 40, page = 1 } = {}) {
     .prepare(
       `SELECT phone, MAX(last_at) AS lastAt, MAX(pinned) AS pinned, MAX(name) AS chatName, MAX(unread) AS chatUnread
          FROM (${source}) ${filter}
-       GROUP BY phone ORDER BY lastAt DESC LIMIT ? OFFSET ?`,
+       GROUP BY phone ORDER BY pinned DESC, lastAt DESC LIMIT ? OFFSET ?`,
     )
     .all(...params, size, offset)
   if (!rows.length) return { total, page: Number(page) || 1, limit: size, chats: [] }
@@ -2142,7 +2190,74 @@ function planAnswer(text, breaksRule) {
  * What to do about one incoming message. `messageId` is the WhatsApp id: it is what makes a
  * replayed batch inert, so it must be the real id and not a generated one.
  */
-export function decideAutoReply({ messageId, phone, body, sentAt = null, now = new Date() } = {}) {
+/**
+ * Ask the outside bot, if one is configured and switched on. Everything about it is optional: a
+ * missing url, a missing key, a slow answer or a server error all come back as null and the local
+ * matcher decides instead. Nothing here can block a reply or throw into the caller.
+ */
+/**
+ * One call to the outside bot, reported in full: what came back, or exactly why nothing did.
+ * `ok:false` carries a `reason` the screen can turn into a sentence, so a rejected key reads as a
+ * rejected key and not as "the bot did not answer".
+ */
+async function callWorker(question, config, { requireEnabled = true } = {}) {
+  const w = config?.worker || {}
+  const url = String(w.url || '').trim()
+  const key = String(w.key || '').trim()
+  if (!url || !key) return { ok: false, reason: 'not-configured', status: null, raw: '' }
+  if (requireEnabled && !w.enabled) return { ok: false, reason: 'off', status: null, raw: '' }
+  const endpoint = `${url.replace(/\/+$/, '')}/api/answer`
+  const timeout = Math.min(Math.max(Number(w.timeoutMs) || 4000, 1000), 15000)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+      // Whatever the worker calls a client: an id string, a uuid, a number. Sent untouched.
+      body: JSON.stringify({ clientId: w.clientId ?? null, question: String(question).slice(0, 1000), lang: 'ar' }),
+      signal: controller.signal,
+    })
+    const text = await res.text().catch(() => '')
+    const raw = String(text || '').slice(0, 800)
+    if (!res.ok) {
+      console.log(`[auto] worker answered ${res.status}`)
+      return { ok: false, reason: 'http', status: res.status, raw, timeoutMs: timeout, endpoint }
+    }
+    let data = null
+    try {
+      data = raw ? JSON.parse(raw) : null
+    } catch {
+      return { ok: false, reason: 'not-json', status: res.status, raw, timeoutMs: timeout, endpoint }
+    }
+    const answer = String(data?.answer || '').trim()
+    if (!data?.matched || !answer) return { ok: false, reason: 'no-match', status: res.status, raw, timeoutMs: timeout, endpoint }
+    return { ok: true, status: res.status, raw, timeoutMs: timeout, endpoint, hit: { answer, score: Number(data.score) || null, entryId: data.entryId ?? null } }
+  } catch (err) {
+    const timedOut = err?.name === 'AbortError'
+    console.log(`[auto] worker call failed: ${timedOut ? 'timed out' : err?.message || err}`)
+    return { ok: false, reason: timedOut ? 'timeout' : 'network', status: null, raw: timedOut ? '' : String(err?.message || err).slice(0, 300), timeoutMs: timeout, endpoint }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function askWorker(question, config) {
+  const out = await callWorker(question, config)
+  return out.ok ? out.hit : null
+}
+
+/**
+ * One question straight to the outside bot, for the test button. Nothing is sent to anyone.
+ * It runs even while the automatic reply is switched off: the point of the button is to prove the
+ * connection works before he turns it on.
+ */
+export async function askWorkerOnce(question) {
+  const config = settingsGet().autoReply || {}
+  return callWorker(String(question || ''), config, { requireEnabled: false })
+}
+
+export async function decideAutoReply({ messageId, phone, body, sentAt = null, now = new Date() } = {}) {
   const config = settingsGet().autoReply || {}
   const text = normalise(body)
 
@@ -2220,6 +2335,14 @@ export function decideAutoReply({ messageId, phone, body, sentAt = null, now = n
   const breaksRule = (reply) => {
     const said = ` ${normalise(reply)} `
     return forbidden.some((phrase) => said.includes(` ${phrase} `))
+  }
+
+  // The outside bot gets first say when it is switched on. A reply that breaks a never-say rule is
+  // still dropped, and a miss falls through to the local knowledge base.
+  const workerHit = await askWorker(body, config)
+  if (workerHit && !breaksRule(workerHit.answer)) {
+    autoHandledMark(messageId, phone, 'worker')
+    return { action: 'reply', kind: 'worker', reply: workerHit.answer, ruleId: null, knowledgeId: null, workerScore: workerHit.score }
   }
 
   const plan = planAnswer(text, breaksRule)
@@ -2445,4 +2568,4 @@ export function weeklyReport({ days = 7 } = {}) {
     campaigns,
     topChats,
   }
-                         }
+    }
