@@ -505,6 +505,14 @@ async function openAccount(id) {
 
 /* --------------------------------------------------------------- dashboard */
 
+/** Which dashboard parts the server could not read, in words he can act on. */
+const DASH_PART_NAMES = { counts: 'الأرقام', campaigns: 'الحملات', sender: 'حالة الإرسال', log: 'سجل الإرسال', daily: 'عداد النهاردة', settings: 'الإعدادات' }
+
+function dashPartsNote(failed) {
+  const names = (failed || []).map((key) => DASH_PART_NAMES[key] || key)
+  return names.length ? `الجزء ده من لوحة التحكم مجابش: ${names.join('، ')}. باقي الشاشة شغالة.` : ''
+}
+
 async function loadDashboard() {
   renderAccountLine()
   try {
@@ -512,6 +520,8 @@ async function loadDashboard() {
     const c = data.campaigns || {}
     const log = data.log || {}
     const daily = data.daily || { sent: 0, cap: 200 }
+    const partsNote = dashPartsNote(data.failed)
+    if (partsNote) toast(partsNote, 'err')
     $('#dash-sub').textContent = data.totalContacts ? count(data.totalContacts, 'رقم', 'رقمين', 'أرقام') : 'الحساب فاضي لسه'
 
     $('#dash-stats').innerHTML = [
@@ -551,7 +561,11 @@ async function loadDashboard() {
           .join('')
       : '<li class="hint">مفيش عمليات بعد.</li>'
   } catch (err) {
-    toast(err.message, 'err')
+    // The cards already on screen stay where they are: a failed refresh is not a reason to blank
+    // the page he was reading.
+    toast('لوحة التحكم مجابتش. جرّب تاني.', 'err')
+    const stats = $('#dash-stats')
+    if (stats && !stats.children.length) loadFailed('#dash-stats', 'الأرقام مجابتش من السيرفر.', () => loadDashboard())
   }
 }
 
