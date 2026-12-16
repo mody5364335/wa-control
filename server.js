@@ -90,8 +90,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.37'
-export const BUILD = '45'
+export const VERSION = '1.0.38'
+export const BUILD = '46'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -573,8 +573,31 @@ app.get('/api/state', (req, res) => {
   res.json({ ...base, hasSession: wa.hasSession(), settings: publicSettings(), counts, send: sender.summary() })
 })
 
+/**
+ * One dashboard section, on its own. A section that throws must not take the screen with it: the
+ * numbers that could be read still render, and the screen can say which part did not, instead of a
+ * bare global name reaching him as a toast.
+ */
+function safeSection(name, failed, fn, fallback = null) {
+  try {
+    return fn()
+  } catch (err) {
+    console.log(`[dashboard] ${name} failed: ${err?.message || err}`)
+    failed.push(name)
+    return fallback
+  }
+}
+
 app.get('/api/dashboard', (req, res) => {
-  res.json({ ...dashboard(), campaigns: campaignStats(), send: sender.summary(), log: logSummary(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } })
+  const failed = []
+  res.json({
+    ...safeSection('counts', failed, () => dashboard(), {}),
+    campaigns: safeSection('campaigns', failed, () => campaignStats(), {}),
+    send: safeSection('sender', failed, () => sender.summary(), {}),
+    log: safeSection('log', failed, () => logSummary(), {}),
+    daily: safeSection('daily', failed, () => ({ sent: sentToday(), cap: settingsGet().maxPerDay }), { sent: 0, cap: 0 }),
+    failed,
+  })
 })
 
 app.post('/api/connect', wrap(async (req, res) => res.json(await wa.connect())))
@@ -1069,7 +1092,14 @@ app.delete('/api/templates/:id', (req, res) => res.json({ deleted: templateDelet
 
 /* --------------------------------------------------------------- settings */
 
-app.get('/api/settings', (req, res) => res.json({ settings: publicSettings(), daily: { sent: sentToday(), cap: settingsGet().maxPerDay } }))
+app.get('/api/settings', (req, res) => {
+  const failed = []
+  res.json({
+    settings: safeSection('settings', failed, () => publicSettings(), {}),
+    daily: safeSection('daily', failed, () => ({ sent: sentToday(), cap: settingsGet().maxPerDay }), { sent: 0, cap: 0 }),
+    failed,
+  })
+})
 app.post('/api/settings', (req, res) => {
   settingsSave(req.body || {})
   res.json({ settings: publicSettings() })
