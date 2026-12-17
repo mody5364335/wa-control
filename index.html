@@ -624,6 +624,8 @@
           <label>العنوان<input id="worker-url" class="field" dir="ltr" placeholder="https://example.workers.dev" /></label>
           <label style="margin-top:8px">المفتاح<input id="worker-key" class="field" dir="ltr" type="password" autocomplete="off" placeholder="المفتاح، بيتحفظ على الجهاز بس" /></label>
           <label style="margin-top:8px">معرّف العميل عند البوت<input id="worker-client" class="field" dir="ltr" placeholder="زي ما هو عند البوت، رقم أو نص" /></label>
+          <label style="margin-top:8px">أقصى وقت للانتظار (ثانية)<input id="worker-timeout" class="field" type="number" min="1" max="15" step="1" inputmode="numeric" dir="ltr" /></label>
+          <p class="hint" id="worker-timeout-hint">قد إيه التطبيق يستنى رد البوت قبل ما يرد من المعلومات اللي عنده هنا.</p>
           <label class="check" style="margin-top:10px"><input type="checkbox" id="worker-enabled" /> شغّل البوت الخارجي</label>
           <div class="row" style="margin-top:8px"><button class="btn btn-primary btn-sm" data-act="worker-save">حفظ</button><span class="hint" id="worker-status"></span></div>
           <label style="margin-top:12px">جرّب سؤال<input id="worker-test-q" class="field" placeholder="اكتب سؤال تجربة، مش رسالة عميل حقيقي" /></label>
