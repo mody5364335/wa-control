@@ -2087,6 +2087,9 @@ async function loadAccountView() {
   if ($('#set-sync')) $('#set-sync').checked = state.settings.syncContacts !== false
   renderLockCard()
   renderStatus()
+  // The worker card lives on this screen, so it is filled here. Without this its fields opened empty
+  // even when a bot was already saved, and pressing save would have cleared the stored address.
+  renderWorkerCard()
   if (s.status === 'open') loadProfile()
   loadAbout()
 }
@@ -2134,6 +2137,10 @@ function renderWorkerCard() {
   if ($('#worker-url')) $('#worker-url').value = w.url || ''
   if ($('#worker-client')) $('#worker-client').value = w.clientId ?? ''
   if ($('#worker-enabled')) $('#worker-enabled').checked = !!w.enabled
+  // Seconds on screen, milliseconds in the stored settings. A stored value he already chose is shown
+  // as it is; a worker with no stored timeout shows the default the app actually uses.
+  const timeoutField = $('#worker-timeout')
+  if (timeoutField) timeoutField.value = String(Math.round((Number(w.timeoutMs) || 10000) / 1000))
   const key = $('#worker-key')
   if (key) {
     key.value = ''
@@ -2678,7 +2685,11 @@ async function dispatchAct(el, act, id) {
     const enabled = !!$('#worker-enabled')?.checked
     if (enabled && !url) return (status.textContent = 'اكتب عنوان البوت الأول.')
     const current = state.settings.autoReply?.worker || {}
-    const worker = { enabled, url, clientId, timeoutMs: current.timeoutMs || 4000, key: keyInput || undefined }
+    // Seconds on screen, clamped to what the call itself allows (1 to 15), so the field cannot store
+    // a number the worker call would silently ignore.
+    const secondsInput = Number(String($('#worker-timeout')?.value ?? '').trim())
+    const seconds = Number.isFinite(secondsInput) && secondsInput > 0 ? Math.min(Math.max(Math.round(secondsInput), 1), 15) : Math.round((Number(current.timeoutMs) || 10000) / 1000)
+    const worker = { enabled, url, clientId, timeoutMs: seconds * 1000, key: keyInput || undefined }
     try {
       const out = await api('/api/auto/config', { method: 'POST', body: { worker: { ...current, ...worker, ...(keyInput ? { key: keyInput } : {}) } } })
       state.settings = { ...state.settings, autoReply: out.config || state.settings.autoReply }
