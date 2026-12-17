@@ -988,7 +988,9 @@ const DEFAULT_SETTINGS = {
     menu: '',
     // An outside bot that answers questions, if he has one. Off until it is switched on, and the
     // local matcher answers whenever it is off, unreachable, or has nothing to say.
-    worker: { enabled: false, url: '', key: '', clientId: null, timeoutMs: 4000 },
+    // Ten seconds, because a real menu bot answers in four to six: the old four second default cut
+    // off answers that were on their way. A value he already saved is left alone.
+    worker: { enabled: false, url: '', key: '', clientId: null, timeoutMs: 10000 },
   },
 }
 
@@ -2329,7 +2331,8 @@ async function callWorker(question, config, { requireEnabled = true } = {}) {
   if (!url || !key) return { ok: false, reason: 'not-configured', status: null, raw: '' }
   if (requireEnabled && !w.enabled) return { ok: false, reason: 'off', status: null, raw: '' }
   const endpoint = `${url.replace(/\/+$/, '')}/api/answer`
-  const timeout = Math.min(Math.max(Number(w.timeoutMs) || 4000, 1000), 15000)
+  // 1 to 15 seconds, and ten when nothing is stored. The screen edits this in seconds.
+  const timeout = Math.min(Math.max(Number(w.timeoutMs) || 10000, 1000), 15000)
   try {
     // Whatever the worker calls a client: an id string, a uuid, a number. Sent untouched.
     const res = await postJson(endpoint, { 'x-api-key': key }, { clientId: w.clientId ?? null, question: String(question).slice(0, 1000), lang: 'ar' }, timeout)
