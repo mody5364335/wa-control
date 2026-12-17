@@ -90,8 +90,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.39'
-export const BUILD = '47'
+export const VERSION = '1.0.40'
+export const BUILD = '48'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -1118,7 +1118,7 @@ function publicSettings() {
     autoReply: {
       ...(s.autoReply || {}),
       // The worker key is a secret: the page may know whether one is set, never what it is.
-      worker: { enabled: !!worker.enabled, url: worker.url || '', clientId: worker.clientId ?? null, timeoutMs: worker.timeoutMs || 4000, hasKey: !!worker.key },
+      worker: { enabled: !!worker.enabled, url: worker.url || '', clientId: worker.clientId ?? null, timeoutMs: worker.timeoutMs || 10000, hasKey: !!worker.key },
     },
     lock: {
       enabled: !!(lock.enabled && lock.pinHash),
