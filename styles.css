@@ -266,7 +266,14 @@ label > .field { margin-top: 6px; }
 }
 .item-actions button:active { background: #f3f4f6; color: var(--text); }
 .item-actions .danger { color: var(--danger); }
-.chevron { color: var(--faint); font-size: 18px; line-height: 1; }
+/* A drawn chevron, not a character: the angle-quote glyph rendered pointing the wrong way in the
+   Arabic font, and a drawn one follows the writing direction by construction. */
+.chevron {
+  width: 7px; height: 7px; flex: 0 0 auto;
+  border-block-start: 1.6px solid var(--faint);
+  border-inline-end: 1.6px solid var(--faint);
+  transform: rotate(-45deg);
+}
 .pick-box { display: flex; align-items: center; padding-inline-end: 10px; }
 .pick-box { min-height: 44px; min-width: 44px; justify-content: center; cursor: pointer; }
 .pick-box input { width: 24px; height: 24px; accent-color: var(--accent); }
@@ -547,9 +554,14 @@ details.adv > summary {
 }
 details.adv > summary::-webkit-details-marker { display: none; }
 details.adv > summary::after {
-  content: '‹'; margin-inline-start: auto; color: var(--faint);
-  font-size: 17px; transform: rotate(90deg); transition: transform .15s ease;
+  content: ''; margin-inline-start: auto;
+  width: 0; height: 0;
+  border-inline-start: 4px solid transparent;
+  border-inline-end: 4px solid transparent;
+  border-block-start: 5px solid var(--faint);
+  transition: transform .15s ease;
 }
+details.adv[open] > summary::after { transform: rotate(180deg); }
 details.adv[open] > summary::after { transform: rotate(-90deg); }
 details.adv > summary .hint { font-weight: 400; }
 details.adv > .grid-4, details.adv > .summary, details.adv > #readiness { margin-inline: 14px; }
@@ -584,7 +596,9 @@ details.adv > #readiness { padding-bottom: 14px; }
 .credit-ig:active { color: var(--accent); border-color: var(--accent); }
 
 /* brand mark */
-:root { --sky: #57AEE6; --navy: #0F1C33; }
+/* The mark's tile: ink with the glyph in white, which reads as a product mark rather than a pale
+   blue placeholder square. The glyph itself is unchanged. */
+:root { --sky: #111827; --navy: #ffffff; }
 .mark { background: var(--sky); color: var(--navy); }
 .mark svg, .credit-mark svg, .empty-mark svg { width: 70%; height: 70%; display: block; }
 .credit-mark { background: var(--sky); color: var(--navy); }
@@ -796,8 +810,11 @@ details.adv > #readiness { padding-bottom: 14px; }
 button.stat { font: inherit; color: inherit; width: 100%; cursor: pointer; -webkit-appearance: none; appearance: none; position: relative; padding-inline-end: 26px; }
 /* The corner mark says the card is a way in, not a number to read. */
 button.stat::after {
-  content: '\2039'; position: absolute; inset-inline-end: 12px; top: 50%; transform: translateY(-50%);
-  color: var(--faint); font-size: 20px; line-height: 1;
+  content: ''; position: absolute; inset-inline-end: 14px; top: 50%;
+  width: 7px; height: 7px;
+  border-block-start: 1.6px solid var(--faint);
+  border-inline-end: 1.6px solid var(--faint);
+  transform: translateY(-50%) rotate(-45deg);
 }
 button.stat:active { transform: scale(.99); }
 button.stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1017,3 +1034,7 @@ button.stat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2p
 .filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .filter-label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
 .filter-field select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+
+/* A bar with a number on it: a long import has to say how far along it is, not just spin. */
+.progress { height: 6px; background: var(--line-soft); border-radius: 999px; overflow: hidden; }
+.progress > span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width .25s ease; }
