@@ -2388,11 +2388,15 @@ function openImportSheet() {
     $('#imp-step1').hidden = true
     $('#imp-step2').hidden = true
     $('#imp-step3').hidden = false
+    // The import is finished, so the bar and the stop button go away instead of sitting at 100% over
+    // a finished report.
+    $('#imp-progress').hidden = true
     $('#imp-run').hidden = true
     $('#imp-download').hidden = false
     $('#imp-report').innerHTML = [
       ['إجمالي الصفوف', report.total],
       ['جديدة', report.added],
+      ['اتحدثت', report.updated || 0],
       ['مكررة', report.duplicates],
       ['غير صالحة', report.invalid],
     ]
@@ -2428,6 +2432,11 @@ function openImportSheet() {
         },
       })
       $('#imp-progress').dataset.jobId = started.jobId
+      // He may have pressed stop while the file was still being parsed. The job id only exists now,
+      // so the cancel has to be sent here, or the parsed job sits in memory with nothing using it.
+      if (cancelling) {
+        api('/api/import/cancel', { method: 'POST', body: { jobId: started.jobId } }).catch(() => {})
+      }
       if (started.truncated) $('#imp-error').textContent = `الملف فيه صفوف أكتر من ${num(started.maxRows)}، والباقي مش هيتستورد.`
       paintProgress(0, 0, started.total)
       for (;;) {
