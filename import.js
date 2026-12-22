@@ -6,7 +6,10 @@ import { normalisePhone } from './db.js'
  * Nothing here writes to disk: the preview comes first, the import is a second call.
  */
 
-const MAX_ROWS = 5000
+// How many rows one sheet may carry. The preview only samples the first few, but the import needs
+// every row, and the old 5000 silently cut a bigger sheet in half: he would have imported a file and
+// found a third of it missing with nothing on screen saying so.
+const MAX_ROWS = 50000
 
 function cellText(value) {
   if (value === null || value === undefined) return ''
@@ -83,6 +86,7 @@ export async function previewSheet(buffer, { filename = '' } = {}) {
   }
 
   const rows = sheet.rows.slice(0, MAX_ROWS)
+  const truncated = sheet.rows.length > MAX_ROWS
   const first = rows[0] || []
   const headerLooksLikeData = first.some(looksLikePhone) || first.every((cell) => !cell || cell.length > 40)
   const dataRows = headerLooksLikeData ? rows : rows.slice(1)
@@ -122,6 +126,8 @@ export async function previewSheet(buffer, { filename = '' } = {}) {
     columns,
     sample,
     rowCount: dataRows.length,
+    truncated,
+    maxRows: MAX_ROWS,
     guess: {
       nameColumn: nameCol ? nameCol.letter : null,
       phoneColumn: phoneCol ? phoneCol.letter : null,
