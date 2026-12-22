@@ -85,14 +85,17 @@ export async function previewSheet(buffer, { filename = '' } = {}) {
     return { sheets: sheets.map((s) => s.name), error: 'الملف فاضي أو مش مقروء.' }
   }
 
-  const rows = sheet.rows.slice(0, MAX_ROWS)
-  const truncated = sheet.rows.length > MAX_ROWS
-  const first = rows[0] || []
+  // The cap counts data rows, not sheet rows: slicing first and dropping the header afterwards
+  // silently lost the last real row of a sheet that was exactly one row over the limit.
+  const allRows = sheet.rows
+  const first = allRows[0] || []
   const headerLooksLikeData = first.some(looksLikePhone) || first.every((cell) => !cell || cell.length > 40)
-  const dataRows = headerLooksLikeData ? rows : rows.slice(1)
+  const everyDataRow = headerLooksLikeData ? allRows : allRows.slice(1)
+  const dataRows = everyDataRow.slice(0, MAX_ROWS)
+  const truncated = everyDataRow.length > MAX_ROWS
   const header = headerLooksLikeData ? first.map((_, i) => columnLetter(i + 1)) : first
 
-  const width = Math.max(...rows.map((r) => r.length), header.length)
+  const width = Math.max(...dataRows.map((r) => r.length), header.length)
   const columns = []
   for (let i = 0; i < width; i += 1) {
     const letter = columnLetter(i + 1)
