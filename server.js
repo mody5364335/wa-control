@@ -90,8 +90,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.41'
-export const BUILD = '49'
+export const VERSION = '1.0.42'
+export const BUILD = '50'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -1031,16 +1031,23 @@ function sweepImportJobs() {
 }
 
 /** Everything that happens once the last slice is in: the group, the activity line, the totals. */
+const IMPORT_GROUP_CHUNK = 500
+
 function finishImportJob(job) {
   let group = null
   if (job.groupName) {
+    // One IN clause cannot carry a whole sheet: SQLite refuses more than about 32,766 bound
+    // variables, so a 50,000-row import would write every row and then throw while making the group.
+    // Asking in chunks of 500 keeps every statement well inside the limit.
     const numbers = job.numbers
-    const ids = numbers.length
-      ? db
-          .prepare(`SELECT id FROM contacts WHERE phone IN (${numbers.map(() => '?').join(',')})`)
-          .all(...numbers)
-          .map((r) => r.id)
-      : []
+    const ids = []
+    for (let i = 0; i < numbers.length; i += IMPORT_GROUP_CHUNK) {
+      const slice = numbers.slice(i, i + IMPORT_GROUP_CHUNK)
+      const found = db
+        .prepare(`SELECT id FROM contacts WHERE phone IN (${slice.map(() => '?').join(',')})`)
+        .all(...slice)
+      for (const row of found) ids.push(row.id)
+    }
     group = groupCreate({ name: job.groupName, vip: job.vip, contactIds: ids })
   }
   logActivity('import', `${job.filename}: ${job.counts.added} added`)
@@ -1065,7 +1072,9 @@ app.post('/api/import/start', wrap(async (req, res) => {
     groupName: String(groupName || '').trim(),
     vip: !!vip,
     skipped,
-    counts: { total: contacts.length + skipped.length, added: 0, updated: 0, duplicates: 0, invalid: 0 },
+    // Rows buildContacts threw out are rejected before the import starts, so they belong in the
+    // total and in the invalid count from the beginning - otherwise the report's numbers do not add up.
+    counts: { total: contacts.length + skipped.length, added: 0, updated: 0, duplicates: 0, invalid: skipped.length },
     createdAt: Date.now(),
   })
   res.json({ jobId, total: contacts.length, invalid: skipped.length, truncated: !!preview.truncated, maxRows: preview.maxRows || null })
@@ -1075,7 +1084,17 @@ app.post('/api/import/step', wrap(async (req, res) => {
   const job = importJobs.get(String(req.body?.jobId || ''))
   if (!job) return res.status(409).json({ error: 'الاستيراد ده وقف أو خلص. ابدأه من الأول.', code: 'import-job-gone' })
   const slice = job.rows.slice(job.index, job.index + IMPORT_CHUNK)
-  const report = importContacts(slice, job.opts)
+  // One transaction per slice. Without it a throw in the middle of a slice leaves a written prefix
+  // that was never counted, and a retry would process those rows again.
+  let report
+  db.exec('BEGIN')
+  try {
+    report = importContacts(slice, job.opts)
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
   job.index += slice.length
   job.counts.added += report.added
   job.counts.updated += report.updated
