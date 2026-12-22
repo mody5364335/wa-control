@@ -77,7 +77,7 @@ function reportToServer(fields) {
   }
 }
 
-async function api(path, { method = 'GET', body, timeoutMs = 25000 } = {}) {
+async function api(path, { method = 'GET', body, timeoutMs = 25000, retried = false } = {}) {
   let res
   // A request that never answers leaves the screen waiting with no way to tell that it is stuck, so
   // every call gets a deadline and a message that says so.
@@ -94,6 +94,13 @@ async function api(path, { method = 'GET', body, timeoutMs = 25000 } = {}) {
     const detail = `${method} ${path} -> ${(err && err.name) || 'Error'}: ${(err && err.message) || err}`
     clientLog(`FETCH FAILED ${detail}`)
     reportToServer({ event: 'fetch-failed', method, path, error: detail })
+    // A read that failed on the way to the server is tried once more before it reaches the screen:
+    // the phone's web view drops a request now and then when the app is woken, and a retry is the
+    // difference between a working screen and an error he has to dismiss.
+    if (!retried && method === 'GET' && !(err && err.name === 'AbortError')) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      return api(path, { method, body, timeoutMs, retried: true })
+    }
     if (err && err.name === 'AbortError') toast('السيرفر مردّش في الوقت. جرّب تاني.', 'err')
     else toast('مفيش اتصال بالسيرفر. جرّب تاني.', 'err')
     throw err
@@ -2258,7 +2265,7 @@ function renderMore() {
     .map(
       ([view, title, sub]) => `<div class="item" data-act="nav" data-view="${view}">
         <div class="item-body"><div class="item-title">${title}</div><div class="item-sub ar">${esc(sub)}</div></div>
-        <span class="chevron">‹</span>
+        <span class="chevron" aria-hidden="true"></span>
       </div>`,
     )
     .join('')
@@ -2307,6 +2314,13 @@ function openImportSheet() {
           <div class="stats" id="imp-report"></div>
           <div class="list" id="imp-skipped" style="max-height:180px;overflow:auto"></div>
         </div>
+        <div id="imp-progress" hidden style="margin-top:12px">
+          <div class="progress"><span id="imp-bar-fill"></span></div>
+          <div class="row" style="margin-top:6px;justify-content:space-between">
+            <span class="hint" id="imp-percent">0%</span>
+            <button class="btn btn-quiet btn-sm" id="imp-cancel" type="button">وقف الاستيراد</button>
+          </div>
+        </div>
         <div class="form-error" id="imp-error"></div>`,
       foot: `<button class="btn btn-ghost" data-close>إغلاق</button><button class="btn btn-quiet" id="imp-download" hidden>تقرير</button><button class="btn btn-primary" id="imp-run" hidden>استيراد</button>`,
     }),
@@ -2353,13 +2367,56 @@ function openImportSheet() {
     if (chosen) readAndPreview(chosen)
   })
 
+  // The import runs in steps so the screen can show a real percentage and no single request has to
+  // stay open for minutes: the file is uploaded and parsed once, then one slice at a time is written.
+  let cancelling = false
+  $('#imp-cancel').addEventListener('click', async () => {
+    cancelling = true
+    const jobId = $('#imp-progress').dataset.jobId
+    if (jobId) api('/api/import/cancel', { method: 'POST', body: { jobId } }).catch(() => {})
+    $('#imp-percent').textContent = 'بيوقف…'
+  })
+
+  const paintProgress = (percent, processed, total) => {
+    const pct = Math.max(0, Math.min(100, Math.round(percent || 0)))
+    const fill = $('#imp-bar-fill')
+    if (fill) fill.style.width = `${pct}%`
+    if ($('#imp-percent')) $('#imp-percent').textContent = total ? `${num(pct)}% · ${num(processed)} من ${num(total)}` : `${num(pct)}%`
+  }
+
+  const showReport = async () => {
+    $('#imp-step1').hidden = true
+    $('#imp-step2').hidden = true
+    $('#imp-step3').hidden = false
+    $('#imp-run').hidden = true
+    $('#imp-download').hidden = false
+    $('#imp-report').innerHTML = [
+      ['إجمالي الصفوف', report.total],
+      ['جديدة', report.added],
+      ['مكررة', report.duplicates],
+      ['غير صالحة', report.invalid],
+    ]
+      .map(([label, value]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${num(value)}</div></div>`)
+      .join('')
+    $('#imp-skipped').innerHTML = (report.skipped || [])
+      .map((s) => `<div class="item"><div class="item-body"><div class="item-title">${esc(s.value)}</div><div class="item-sub ar">${esc(s.reason)}</div></div></div>`)
+      .join('')
+    await Promise.all([loadContacts(), loadLookups(), loadPicker()])
+  }
+
   $('#imp-run').addEventListener('click', async () => {
     if (!file) return
+    cancelling = false
     $('#imp-error').textContent = ''
     $('#imp-run').disabled = true
+    $('#imp-progress').hidden = false
+    paintProgress(0, 0, 0)
     try {
-      report = await api('/api/import', {
+      // Parsing a large sheet on the phone takes a while, so the upload gets its own long deadline;
+      // the steps after it are short.
+      const started = await api('/api/import/start', {
         method: 'POST',
+        timeoutMs: 180000,
         body: {
           file,
           filename,
@@ -2370,23 +2427,26 @@ function openImportSheet() {
           updateExisting: $('#imp-update').checked,
         },
       })
-      $('#imp-step1').hidden = true
-      $('#imp-step2').hidden = true
-      $('#imp-step3').hidden = false
-      $('#imp-run').hidden = true
-      $('#imp-download').hidden = false
-      $('#imp-report').innerHTML = [
-        ['إجمالي الصفوف', report.total],
-        ['جديدة', report.added],
-        ['مكررة', report.duplicates],
-        ['غير صالحة', report.invalid],
-      ]
-        .map(([label, value]) => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${num(value)}</div></div>`)
-        .join('')
-      $('#imp-skipped').innerHTML = (report.skipped || [])
-        .map((s) => `<div class="item"><div class="item-body"><div class="item-title">${esc(s.value)}</div><div class="item-sub ar">${esc(s.reason)}</div></div></div>`)
-        .join('')
-      await Promise.all([loadContacts(), loadLookups(), loadPicker()])
+      $('#imp-progress').dataset.jobId = started.jobId
+      if (started.truncated) $('#imp-error').textContent = `الملف فيه صفوف أكتر من ${num(started.maxRows)}، والباقي مش هيتستورد.`
+      paintProgress(0, 0, started.total)
+      for (;;) {
+        if (cancelling) break
+        const step = await api('/api/import/step', { method: 'POST', body: { jobId: started.jobId } })
+        report = { ...step, total: step.total, skipped: step.skipped || [] }
+        paintProgress(step.percent, step.processed, step.rows)
+        if (step.done) break
+        // One paint between steps, so the bar moves instead of appearing at the end.
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      if (cancelling) {
+        $('#imp-error').textContent = 'الاستيراد وقف. اللي دخل لحد دلوقتي متسجل.'
+        $('#imp-run').disabled = false
+        $('#imp-progress').hidden = true
+        await Promise.all([loadContacts(), loadLookups(), loadPicker()])
+        return
+      }
+      await showReport()
     } catch (err) {
       $('#imp-error').textContent = err.message
       $('#imp-run').disabled = false
@@ -3405,12 +3465,31 @@ syncViewportHeight()
 
 /* ------------------------------------------------------------------- SSE */
 
+let eventRetryMs = 3000
+let eventSource = null
+let eventOpenedAt = 0
+
 function connectEvents() {
   const source = new EventSource('/api/events')
+  eventSource = source
+  source.onopen = () => {
+    eventOpenedAt = Date.now()
+    eventRetryMs = 3000
+    // After a gap the screen may have missed events, so it re-reads instead of trusting what it has.
+    if (state.view === 'chats') loadChats()
+    if (state.view === 'thread' && state.threadPhone) loadThread({ fromEvent: true })
+    refreshChatBadge()
+  }
   source.onerror = () => {
     clientLog('EVENTSOURCE FAILED /api/events')
     source.close()
-    setTimeout(connectEvents, 3000)
+    // A stream that stayed up for a while is a fresh failure, so start the backoff from the bottom;
+    // one that keeps dropping backs off instead of reconnecting every three seconds forever.
+    const lived = eventOpenedAt ? Date.now() - eventOpenedAt : 0
+    eventOpenedAt = 0
+    const wait = lived > 30000 ? 3000 : Math.min(eventRetryMs, 30000)
+    eventRetryMs = Math.min(eventRetryMs * 2, 30000)
+    setTimeout(connectEvents, wait)
   }
   source.onmessage = (event) => {
     let payload
@@ -3439,6 +3518,7 @@ function connectEvents() {
       if (state.view === 'thread' && payload.data?.phone === state.threadPhone) loadThread({ fromEvent: true })
     }
     if (payload.type === 'campaign' && state.view === 'campaigns') loadCampaigns()
+    // A ping only proves the stream is alive; there is nothing to render.
   }
 }
 
