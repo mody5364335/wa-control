@@ -90,8 +90,8 @@ import { previewSheet, buildContacts } from './import.js'
 import * as camp from './campaigns.js'
 import ExcelJS from 'exceljs'
 
-export const VERSION = '1.0.40'
-export const BUILD = '48'
+export const VERSION = '1.0.41'
+export const BUILD = '49'
 const CREDITS = { company: 'Qodra', app: 'Wa.Control', name: 'Mr.Mohamed Badran', nameAr: 'م/ محمد بدران', phone: '+201040580225', copyright: '© 2026 Qodra. كل الحقوق محفوظة.' }
 
 // Works from source (ESM), from a bundled CJS build, and inside a single-file executable.
@@ -1011,24 +1011,116 @@ app.post('/api/import/preview', wrap(async (req, res) => {
   res.json(rest)
 }))
 
-app.post('/api/import', wrap(async (req, res) => {
-  const { file, filename = '', nameColumn, phoneColumn, groupName, vip = false, updateExisting = false } = req.body || {}
-  const buffer = dataUrlToBuffer(file, MAX_SHEET_BYTES)
-  const preview = await previewSheet(buffer, { filename })
-  const { contacts, skipped } = buildContacts(preview, { nameColumn, phoneColumn })
-  const report = importContacts(contacts, { updateExisting, sourceDetail: filename })
+/**
+ * A big sheet is imported in steps, not in one request.
+ *
+ * One request that parses the file and writes every row holds the single-threaded engine inside the
+ * iOS app for tens of seconds. The browser gives up long before that and shows "the server did not
+ * answer", while the server is still working and then has nowhere to reply - which is exactly the
+ * error he hit with a large sheet. The file is uploaded and parsed once, then the client asks for one
+ * slice at a time: every request is short, the screen can show a real percentage, and a step that
+ * fails can be retried without starting over.
+ */
+const IMPORT_CHUNK = 200
+const IMPORT_JOB_TTL_MS = 30 * 60 * 1000
+const importJobs = new Map()
+
+function sweepImportJobs() {
+  const cutoff = Date.now() - IMPORT_JOB_TTL_MS
+  for (const [id, job] of importJobs) if (job.createdAt < cutoff) importJobs.delete(id)
+}
+
+/** Everything that happens once the last slice is in: the group, the activity line, the totals. */
+function finishImportJob(job) {
   let group = null
-  if (groupName && String(groupName).trim()) {
-    const numbers = contacts.map((c) => c.number)
+  if (job.groupName) {
+    const numbers = job.numbers
     const ids = numbers.length
       ? db
           .prepare(`SELECT id FROM contacts WHERE phone IN (${numbers.map(() => '?').join(',')})`)
           .all(...numbers)
           .map((r) => r.id)
       : []
-    group = groupCreate({ name: String(groupName).trim(), vip: !!vip, contactIds: ids })
+    group = groupCreate({ name: job.groupName, vip: job.vip, contactIds: ids })
   }
-  logActivity('import', `${filename}: ${report.added} added`)
+  logActivity('import', `${job.filename}: ${job.counts.added} added`)
+  return group
+}
+
+app.post('/api/import/start', wrap(async (req, res) => {
+  const { file, filename = '', nameColumn, phoneColumn, groupName = '', vip = false, updateExisting = false } = req.body || {}
+  const buffer = dataUrlToBuffer(file, MAX_SHEET_BYTES)
+  const preview = await previewSheet(buffer, { filename })
+  if (preview.error) return res.status(400).json({ error: preview.error })
+  const { contacts, skipped } = buildContacts(preview, { nameColumn, phoneColumn })
+  sweepImportJobs()
+  const jobId = crypto.randomUUID()
+  importJobs.set(jobId, {
+    id: jobId,
+    rows: contacts,
+    numbers: contacts.map((c) => c.number),
+    opts: { updateExisting, sourceDetail: filename },
+    index: 0,
+    filename,
+    groupName: String(groupName || '').trim(),
+    vip: !!vip,
+    skipped,
+    counts: { total: contacts.length + skipped.length, added: 0, updated: 0, duplicates: 0, invalid: 0 },
+    createdAt: Date.now(),
+  })
+  res.json({ jobId, total: contacts.length, invalid: skipped.length, truncated: !!preview.truncated, maxRows: preview.maxRows || null })
+}))
+
+app.post('/api/import/step', wrap(async (req, res) => {
+  const job = importJobs.get(String(req.body?.jobId || ''))
+  if (!job) return res.status(409).json({ error: 'الاستيراد ده وقف أو خلص. ابدأه من الأول.', code: 'import-job-gone' })
+  const slice = job.rows.slice(job.index, job.index + IMPORT_CHUNK)
+  const report = importContacts(slice, job.opts)
+  job.index += slice.length
+  job.counts.added += report.added
+  job.counts.updated += report.updated
+  job.counts.duplicates += report.duplicates
+  job.counts.invalid += report.invalid
+  const done = job.index >= job.rows.length
+  let group = null
+  if (done) {
+    group = finishImportJob(job)
+    importJobs.delete(job.id)
+  }
+  const percent = job.rows.length ? Math.min(100, Math.round((job.index / job.rows.length) * 100)) : 100
+  res.json({
+    done,
+    processed: job.index,
+    rows: job.rows.length,
+    percent,
+    ...job.counts,
+    skipped: job.skipped.slice(0, 50),
+    skippedCount: job.skipped.length,
+    group,
+  })
+}))
+
+app.post('/api/import/cancel', (req, res) => {
+  importJobs.delete(String(req.body?.jobId || ''))
+  res.json({ ok: true })
+})
+
+/** The one-request import, kept for an older app build. It runs the same work in steps internally. */
+app.post('/api/import', wrap(async (req, res) => {
+  const { file, filename = '', nameColumn, phoneColumn, groupName = '', vip = false, updateExisting = false } = req.body || {}
+  const buffer = dataUrlToBuffer(file, MAX_SHEET_BYTES)
+  const preview = await previewSheet(buffer, { filename })
+  const { contacts, skipped } = buildContacts(preview, { nameColumn, phoneColumn })
+  let report = { total: contacts.length, added: 0, updated: 0, duplicates: 0, invalid: 0 }
+  for (let i = 0; i < contacts.length; i += IMPORT_CHUNK) {
+    const part = importContacts(contacts.slice(i, i + IMPORT_CHUNK), { updateExisting, sourceDetail: filename })
+    report = { total: report.total, added: report.added + part.added, updated: report.updated + part.updated, duplicates: report.duplicates + part.duplicates, invalid: report.invalid + part.invalid }
+    // Let the server breathe between slices so the app's own heartbeat still gets an answer.
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  const job = { numbers: contacts.map((c) => c.number), groupName: String(groupName || '').trim(), vip: !!vip, filename, counts: report }
+  const group = job.groupName ? finishImportJob(job) : null
+  if (!job.groupName) logActivity('import', `${filename}: ${report.added} added`)
   const invalid = report.invalid + skipped.length
   res.json({ ...report, total: report.total + skipped.length, invalid, skipped: skipped.slice(0, 50), skippedCount: skipped.length, group })
 }))
@@ -1487,15 +1579,35 @@ app.get('/api/events', (req, res) => {
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   })
-  const send = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+  // Headers go out immediately: a stream the phone thinks is still connecting is a stream it gives
+  // up on, which is what the repeated EVENTSOURCE FAILED lines in his log were.
+  if (typeof res.flushHeaders === 'function') res.flushHeaders()
+  if (req.socket) {
+    // No buffering and no idle timeout on this socket: the whole point is that it stays open.
+    if (typeof req.socket.setNoDelay === 'function') req.socket.setNoDelay(true)
+    if (typeof req.socket.setTimeout === 'function') req.socket.setTimeout(0)
+    if (typeof req.socket.setKeepAlive === 'function') req.socket.setKeepAlive(true)
+  }
+  const send = (payload) => {
+    try {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`)
+    } catch {
+      /* a client that has gone away must not throw into the event bus */
+    }
+  }
   send({ type: 'status', data: wa.snapshot() })
   send({ type: 'send', data: sender.summary() })
   const unsubscribe = wa.subscribe(send)
-  const heartbeat = setInterval(() => res.write(': ping\n\n'), 25000)
-  req.on('close', () => {
+  // Ten seconds, not twenty-five: the phone's web view gives up on a stream that goes quiet, and a
+  // short ping also proves the server is alive between real events.
+  const heartbeat = setInterval(() => send({ type: 'ping', at: Date.now() }), 10000)
+  const stop = () => {
     clearInterval(heartbeat)
     unsubscribe()
-  })
+  }
+  req.on('close', stop)
+  req.on('error', stop)
+  res.on('error', stop)
 })
 
 app.use((err, req, res, next) => {
